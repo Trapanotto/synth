@@ -13,6 +13,10 @@ window.IG = window.IG || {};
   const RANGES = { bass: [28, 55], riff: [40, 67], lead: [60, 88], pad: [48, 76] };
   const DEF_LEN = { bass: 1, riff: 1, lead: 1, pad: 8, vox: 4 };
   const SCALE_DE = { minor: "Moll", phrygian: "Phrygisch", dorian: "Dorisch", harmonicMinor: "Harm. Moll", minorPent: "Moll-Pentatonik", blues: "Blues", locrian: "Lokrisch" };
+  // Spielweisen (Ausbaustufe 3): [art, Bezeichnung, Kürzel im Raster]
+  const ARTS = [["norm", "Normal", ""], ["legato", "Legato", "L"], ["stacc", "Staccato", "St"], ["pizz", "Pizzicato", "Pz"], ["trem", "Tremolo", "Tr"],
+    ["mute", "Gedämpft", "M"], ["harm", "Flageolett", "H"], ["slide", "Slide", "Sl"], ["accent", "Akzent", "A"]];
+  const ART_K = Object.fromEntries(ARTS.map((a) => [a[0], a[2]]));
   const PCOL = ["#ffb000", "#47ff7e", "#4fc3d8", "#ff6a3c", "#b48cff", "#d8d84a", "#ff7ab8", "#7a9cff"];
 
   // Zentraler UI-Zustand
@@ -21,7 +25,8 @@ window.IG = window.IG || {};
     pat: "A", track: "drums", section: 0,
     lastLen: Object.assign({}, DEF_LEN),
     rows: [], rowIdx: new Map(), cells: [], ph: null, notesEl: null,
-    drag: null, playSec: -1, playMode: null, lastHash: "", exporting: false
+    drag: null, playSec: -1, playMode: null, lastHash: "", exporting: false,
+    art: {}, readyDone: true, readyErr: false, pendingPlay: null
   };
 
   /* ---------- Statuszeile / Fehlerbehandlung ---------- */
@@ -98,7 +103,7 @@ window.IG = window.IG || {};
   function readParams() {
     let seed = $("inSeed").value.trim();
     if (!seed) { seed = randSeed(); $("inSeed").value = seed; }
-    const p = { seed, style: $("selStyle").value || "random", intensity: $("rngInt").value / 100, darkness: $("rngDark").value / 100 };
+    const p = { seed, style: $("selStyle").value || "random", intensity: $("rngInt").value / 100, darkness: $("rngDark").value / 100, acoustic: $("rngAc").value / 100 };
     if (!$("chkAuto").checked) p.bpm = +$("rngTempo").value;
     return p;
   }
@@ -106,6 +111,7 @@ window.IG = window.IG || {};
     $("outTempo").textContent = $("chkAuto").checked ? "AUTO" : $("rngTempo").value;
     $("outInt").textContent = $("rngInt").value;
     $("outDark").textContent = $("rngDark").value;
+    $("outAc").textContent = $("rngAc").value;
   }
   function generate() {
     if (!has("Generator", "generate")) throw new Error("Generator (IG.Generator) nicht geladen.");
@@ -121,7 +127,7 @@ window.IG = window.IG || {};
     const q = new URLSearchParams();
     q.set("seed", p.seed); q.set("style", p.style);
     if (p.bpm) q.set("bpm", p.bpm);
-    q.set("int", Math.round(p.intensity * 100)); q.set("dark", Math.round(p.darkness * 100));
+    q.set("int", Math.round(p.intensity * 100)); q.set("dark", Math.round(p.darkness * 100)); q.set("ac", Math.round(p.acoustic * 100));
     S.lastHash = q.toString();
     try { history.replaceState(null, "", "#" + S.lastHash); } catch (e) { location.hash = S.lastHash; }
   }
@@ -134,6 +140,7 @@ window.IG = window.IG || {};
     if (q.has("bpm") && +q.get("bpm")) { $("rngTempo").value = +q.get("bpm"); $("chkAuto").checked = false; } else $("chkAuto").checked = true;
     if (q.has("int")) $("rngInt").value = +q.get("int");
     if (q.has("dark")) $("rngDark").value = +q.get("dark");
+    if (q.has("ac")) $("rngAc").value = +q.get("ac");
     syncOutputs();
     S.lastHash = h;
     return q.has("seed");
@@ -146,8 +153,18 @@ window.IG = window.IG || {};
     S.song = song;
     S.section = 0;
     S.pat = song.arrangement[0].pattern;
+    // Geräte-Felder (device/preset/params/fx) vervollständigen
+    if (has("Devices", "resolve")) song.tracks.forEach((t) => { try { IG.Devices.resolve(t); } catch (e) { fail(e); } });
     if (S.eng) S.eng.setSong(song);
     renderAll();
+    if (IG.UIDev) IG.UIDev.onSong();
+  }
+  // Raster nach externer Änderung (Live-Aufnahme) aktualisieren
+  function refreshTrack(pid, tid) {
+    if (!S.song || pid !== S.pat || tid !== S.track) return;
+    if (tid === "drums") return paintDrums();
+    const arr = curPattern()[tid] || [];
+    if (arr.some((n) => !S.rowIdx.has(n.note))) buildGrid(); else renderNotes();
   }
   function renderAll() {
     renderInfo(); renderTimeline(); renderSecDetail(); renderPatTabs(); renderTrackTabs(); buildGrid(); renderMixer();
@@ -294,7 +311,26 @@ window.IG = window.IG || {};
       ? "Klick: aus → 0.7 → 1.0 → aus · Shift-Klick: Ghost (0.35)"
       : "Klick/Tippen: Note setzen/löschen · Länge: Auswahl oder nach rechts ziehen";
     syncLen();
+    syncArt();
   }
+  // Spielweise: nur Melodiespuren; beim Akustik-Gerät nur die Spielweisen des Modells
+  const isMel = (t) => t !== "drums" && t !== "vox";
+  function allowedArts(tid) {
+    const tr = S.song && S.song.tracks.find((x) => x.id === tid);
+    const m = tr && tr.device === "acoustic" && IG.PM && IG.PM.MODELS && tr.params ? IG.PM.MODELS[tr.params.model] : null;
+    return m && Array.isArray(m.arts) ? ARTS.filter((a) => a[0] === "norm" || m.arts.includes(a[0])) : ARTS;
+  }
+  function syncArt() {
+    const w = $("artWrap"), sel = $("selArt");
+    if (!w || !sel) return;
+    w.style.display = isMel(S.track) ? "" : "none";
+    if (!isMel(S.track)) return;
+    const list = allowedArts(S.track);
+    if (!list.some((a) => a[0] === S.art[S.track])) S.art[S.track] = "norm";
+    sel.innerHTML = list.map((a) => `<option value="${a[0]}">${a[1]}</option>`).join("");
+    sel.value = S.art[S.track];
+  }
+  const curArt = () => (isMel(S.track) ? S.art[S.track] || "norm" : "norm");
   // Notenlängen-Auswahl (v.a. für Touch, wo Ziehen das Raster scrollt)
   function syncLen() {
     const w = $("lenWrap"), sel = $("selLen");
@@ -321,7 +357,8 @@ window.IG = window.IG || {};
       if (ri === undefined) continue;
       const len = Math.max(1, Math.min(ev.len || 1, n - ev.step));
       const off = S.rows[ri].cls.indexOf("off") >= 0 ? " oo" : "";
-      h += `<div class="n${off}" style="left:${(ev.step / n) * 100}%;width:${(len / n) * 100}%;top:${(ri / rc) * 100}%;height:${100 / rc}%;opacity:${0.45 + 0.55 * Math.min(1, ev.vel == null ? 1 : ev.vel)}"></div>`;
+      const ak = ev.art && ev.art !== "norm" ? ART_K[ev.art] || "•" : "";
+      h += `<div class="n${off}${ak ? " art" : ""}" style="left:${(ev.step / n) * 100}%;width:${(len / n) * 100}%;top:${(ri / rc) * 100}%;height:${100 / rc}%;opacity:${0.45 + 0.55 * Math.min(1, ev.vel == null ? 1 : ev.vel)}"${ak ? ` title="Spielweise: ${esc(ev.art)}"` : ""}>${ak ? `<span class="art-k">${esc(ak)}</span>` : ""}</div>`;
     }
     S.notesEl.innerHTML = h;
   }
@@ -358,6 +395,7 @@ window.IG = window.IG || {};
     } else {
       const len = Math.max(1, Math.min(S.lastLen[t] || DEF_LEN[t], steps() - s));
       const ev = { step: s, len, note: key, vel: 0.85 };
+      if (curArt() !== "norm") ev.art = curArt();
       arr.push(ev);
       S.drag = { ev, del: false, moved: false, s0: s };
       renderNotes();
@@ -413,8 +451,9 @@ window.IG = window.IG || {};
       if (tr.instrument && !list.includes(tr.instrument)) list.unshift(tr.instrument);
       const opts = list.map((i) => `<option value="${esc(i)}"${i === tr.instrument ? " selected" : ""}>${esc(i)}</option>`).join("");
       const vol = Math.round((tr.volume || 0) * 100);
+      const dev = IG.UIDev && IG.UIDev.stripHtml ? IG.UIDev.stripHtml(tr) : null; // Geräte-Auswahl (Ausbaustufe 2)
       return `<div class="strip" data-t="${tr.id}"><div class="sname">${esc(tr.name || TRACK_NAMES[tr.id]).toUpperCase()}</div>` +
-        `<select data-f="instrument">${opts}</select>` +
+        (dev != null ? dev : `<select data-f="instrument">${opts}</select>`) +
         `<input type="range" data-f="volume" min="0" max="100" value="${vol}"><span class="val">VOL ${vol}</span>` +
         `<div class="ms"><button class="btn sm mute${tr.mute ? " on" : ""}" data-f="mute">M</button><button class="btn sm solo${tr.solo ? " on" : ""}" data-f="solo">S</button></div></div>`;
     }).join("");
@@ -438,9 +477,10 @@ window.IG = window.IG || {};
       return applyMix();
     }
     const strip = t.closest(".strip");
-    if (!strip || !t.dataset.f) return;
+    if (!strip || !(t.dataset.f || t.dataset.dev)) return;
     const tr = S.song.tracks.find((x) => x.id === strip.dataset.t);
     if (!tr) return;
+    if (t.dataset.dev) { if (IG.UIDev) IG.UIDev.onMixer(e, tr); return; }
     const f = t.dataset.f;
     if (f === "volume") { tr.volume = t.value / 100; strip.querySelector(".val").textContent = "VOL " + t.value; }
     else if (f === "instrument" && e.type === "change") tr.instrument = t.value;
@@ -460,13 +500,38 @@ window.IG = window.IG || {};
     S.eng.setSong(S.song);
     S.eng.onStep = onStep;
     S.eng.onEnd = onEnd;
+    checkPm();
+    // Klangmodelle (AudioWorklets) laden; Wiedergabe wartet darauf
+    if (typeof S.eng.ready === "function") {
+      S.readyDone = false;
+      status("LADE KLANGMODELLE …", "warn");
+      Promise.resolve().then(() => S.eng.ready())
+        .catch((e) => { S.readyErr = true; fail(e); })
+        .then(() => {
+          S.readyDone = true;
+          const m = S.pendingPlay;
+          S.pendingPlay = null;
+          if (m) { try { play(m); } catch (e) { fail(e); } }
+          else if (!S.readyErr) status("KLANGMODELLE BEREIT", "");
+        });
+    }
     if (has("Visualizer", "create") && S.eng.analyser) {
       try { S.vis = IG.Visualizer.create($("vis"), S.eng.analyser); } catch (e) { fail(e); }
     }
     return S.eng;
   }
+  // Hinweis, wenn physikalische Simulation nicht verfügbar (z.B. file://)
+  function checkPm() {
+    const el = $("pmHint");
+    if (!el) return;
+    if (!IG.PM) { el.hidden = true; return; }
+    let ok = location.protocol !== "file:";
+    if (S.ctx && typeof IG.PM.supported === "function") { try { ok = !!IG.PM.supported(S.ctx); } catch (e) { ok = false; } }
+    el.hidden = ok;
+  }
   function play(mode) {
     const eng = ensureEngine();
+    if (!S.readyDone) { S.pendingPlay = mode; status("LADE KLANGMODELLE …", "warn"); return; }
     if (eng.isPlaying) eng.stop();
     clearPlayUI();
     const a = S.song.arrangement[S.section];
@@ -577,7 +642,7 @@ window.IG = window.IG || {};
     on("btnDice", "click", () => { $("inSeed").value = randSeed(); generate(); });
     on("inSeed", "keydown", (e) => { if (e.key === "Enter") generate(); });
     on("rngTempo", "input", () => { $("chkAuto").checked = false; syncOutputs(); });
-    ["chkAuto", "rngInt", "rngDark"].forEach((id) => on(id, "input", syncOutputs));
+    ["chkAuto", "rngInt", "rngDark", "rngAc"].forEach((id) => on(id, "input", syncOutputs));
     on("chkAuto", "change", syncOutputs);
 
     on("btnPlaySong", "click", () => play("song"));
@@ -592,11 +657,13 @@ window.IG = window.IG || {};
       const b = e.target.closest(".tab");
       if (!b || b.dataset.t === S.track) return;
       S.track = b.dataset.t; renderTrackTabs(); buildGrid();
+      if (IG.UIDev) IG.UIDev.onTrack();           // Live-Spiel-Zielspur folgt dem Editor
     });
     on("btnDupPat", "click", duplicatePattern);
     on("btnReroll", "click", rerollTrack);
     on("btnClear", "click", clearTrack);
     on("selLen", "change", () => { S.lastLen[S.track] = +$("selLen").value; });
+    on("selArt", "change", () => { S.art[S.track] = $("selArt").value; });
 
     on("grid", "mousedown", onGridDown);
     on("grid", "mouseover", onGridOver);
@@ -622,15 +689,19 @@ window.IG = window.IG || {};
       if (e.code !== "Space" && e.key !== " ") return;
       const tg = e.target, tag = tg && tg.tagName;
       if (tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && /^(text|number|search)$/i.test(tg.type))) return;
+      if (tg && tg.closest && tg.closest("#devPanel")) return;   // im Geräte-Panel bedient Leertaste die Elemente
       e.preventDefault();
       if (S.eng && S.eng.isPlaying) stopPlay(); else play("song");
     }));
   }
 
   function init() {
-    const missing = ["Music", "Wav", "Visualizer", "Engine", "Generator"].filter((m) => !IG[m]);
+    const missing = ["Music", "Wav", "Visualizer", "FX", "Devices", "Engine", "Generator"].filter((m) => !IG[m]);
     buildStyleSelect();
     bind();
+    IG.UI.ready = true;
+    checkPm();
+    if (IG.UIDev) { try { IG.UIDev.init(); } catch (e) { fail(e); } }
     const fromHash = readHash();
     if (!fromHash) $("inSeed").value = randSeed();
     syncOutputs();
@@ -644,6 +715,14 @@ window.IG = window.IG || {};
     if (missing.length) status("WARNUNG: Module fehlen: " + missing.map((m) => "IG." + m).join(", ") + " – Funktionen eingeschränkt.", "err");
   }
 
-  IG.UI = { getSong: () => S.song, setSong: (s) => setSong(s) };
+  // Schnittstelle für js/ui-devices.js
+  IG.UI = {
+    ready: false, TRACK_NAMES, DRUM_LABELS,
+    song: () => S.song, getSong: () => S.song, setSong: (s) => setSong(s),
+    eng: () => S.eng, ensureEngine, play, stop: stopPlay,
+    track: () => S.track, pat: () => S.pat, drumRows,
+    status, fail, guard, applyMix, renderMixer, refreshTrack, downloadBlob,
+    art: curArt, syncArt, pmLimited: () => { const el = $("pmHint"); return !!(el && !el.hidden); }
+  };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();

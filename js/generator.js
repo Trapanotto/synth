@@ -262,12 +262,16 @@ window.IG = window.IG || {};
     var harm = songHarmony(key, cfg, darkness, sc);
     var inst = {};
     TRACK_IDS.forEach(function (t) { inst[t] = cfg.inst[t]; });
-    (song.tracks || []).forEach(function (t) { if (t && t.id && t.instrument) inst[t.id] = t.instrument; });
+    var models = {};
+    (song.tracks || []).forEach(function (t) {
+      if (t && t.id && t.instrument) inst[t.id] = t.instrument;
+      if (t && t.id && t.device === 'acoustic' && t.params && MODELS.hasOwnProperty(t.params.model)) models[t.id] = t.params.model;
+    });
     var ctx = {
       song: song, style: style, cfg: cfg, key: key, intensity: intensity, darkness: darkness,
       scaleName: scaleName, sc: sc, root: root, role: ro.base, fill: ro.fill,
       dens: clamp(intensity + ROLE_MOD[ro.base], 0, 1),
-      chords: harm[ro.base], harm: harm, feel: harm.feel, inst: inst,
+      chords: harm[ro.base], harm: harm, feel: harm.feel, inst: inst, models: models,
       power: (style === 'march' || style === 'techno') && darkness > 0.78,
       motif: makeMotif(IG.rng(key + '|motif'), style, intensity)
     };
@@ -660,6 +664,376 @@ window.IG = window.IG || {};
     }
   }
 
+  // ---------- Akustische Modelle: idiomatisches Schreiben ----------
+  var MODELS = {
+    guitar_nylon: { f: 'pluck', range: [40, 83] }, guitar_steel: { f: 'pluck', range: [40, 86] },
+    guitar_electric: { f: 'pluck', range: [40, 88] }, bass_upright: { f: 'pluck', range: [28, 67] },
+    bass_electric: { f: 'pluck', range: [28, 67] }, harp: { f: 'pluck', range: [24, 103] }, piano: { f: 'pluck', range: [21, 108] },
+    violin: { f: 'bow', range: [55, 96] }, viola: { f: 'bow', range: [48, 84] }, cello: { f: 'bow', range: [36, 76] },
+    contrabass: { f: 'bow', range: [28, 60] }, strings_ens: { f: 'bow', range: [28, 96] },
+    trumpet: { f: 'wind', range: [54, 84] }, trombone: { f: 'wind', range: [40, 72] }, horn: { f: 'wind', range: [41, 77] },
+    clarinet: { f: 'wind', range: [50, 91] }, sax: { f: 'wind', range: [49, 80] }, flute: { f: 'wind', range: [60, 96] },
+    timpani: { f: 'perc', range: [38, 57] }, marimba: { f: 'perc', range: [45, 96] }, tubular: { f: 'perc', range: [60, 77] },
+    plate: { f: 'perc', range: [36, 84] }, kit: { f: 'perc', range: [0, 5] }
+  };
+  var ARTS = {
+    bow: ['norm', 'legato', 'stacc', 'pizz', 'trem', 'mute', 'harm'],
+    wind: ['norm', 'legato', 'stacc', 'accent', 'mute', 'trem'],
+    pluck: ['norm', 'legato', 'stacc', 'mute', 'harm', 'slide', 'accent'],
+    perc: ['norm', 'trem', 'accent', 'stacc', 'mute']
+  };
+  // Zuweisung je Stil in Prioritätsreihenfolge: [Spur, Modell-Kandidaten]
+  var AC_PLAN = {
+    march: [['lead', ['trumpet', 'horn', 'trombone', 'trumpet']], ['pad', ['strings_ens', 'strings_ens', 'cello']], ['bass', ['timpani']]],
+    techno: [['pad', ['strings_ens']], ['riff', ['piano']]],
+    funk: [['bass', ['bass_electric', 'bass_electric', 'bass_upright']], ['lead', ['trumpet', 'sax']], ['riff', ['guitar_electric', 'piano']], ['pad', ['piano', 'strings_ens']]],
+    ambient: [['lead', ['piano', 'harp', 'marimba', 'tubular', 'flute']], ['bass', ['cello', 'contrabass']], ['pad', ['strings_ens', 'cello']], ['riff', ['contrabass', 'cello']]]
+  };
+  var TUNING = [40, 45, 50, 55, 59, 64];
+  var GRIPS = {
+    E: { pow: [0, 2, 2, null, null, null], min: [0, 2, 2, 0, 0, 0], maj: [0, 2, 2, 1, 0, 0], dim: [0, 1, 2, 0, null, null] },
+    A: { pow: [null, 0, 2, 2, null, null], min: [null, 0, 2, 2, 1, 0], maj: [null, 0, 2, 2, 2, 0], dim: [null, 0, 1, 2, 1, null] }
+  };
+
+  function modelInfo(m) {
+    var loc = MODELS[m];
+    var pm = IG.PM && IG.PM.MODELS && IG.PM.MODELS[m];
+    var range = loc.range, arts = ARTS[loc.f];
+    if (pm && pm.range && pm.range.length === 2 && m !== 'kit') range = [Math.max(range[0], pm.range[0]), Math.min(range[1], pm.range[1])];
+    if (pm && pm.arts && pm.arts.length) arts = pm.arts;
+    return { f: loc.f, range: range, arts: arts };
+  }
+  // Spurgrenze ∩ Modellumfang; zu eng -> Modellumfang (max. 2 Oktaven nahe der Spur)
+  function modelRange(tid, m) {
+    if (m === 'kit') return [0, 5];
+    var mr = modelInfo(m).range, tr = RANGE[tid] || [21, 108];
+    var lo = Math.max(tr[0], mr[0]), hi = Math.min(tr[1], mr[1]);
+    if (hi - lo >= 12) return [lo, hi];
+    if (mr[0] >= tr[0]) return [mr[0], Math.min(mr[1], mr[0] + 24)];
+    return [Math.max(mr[0], mr[1] - 24), mr[1]];
+  }
+  function fitIn(n, rg) {
+    if (rg[1] - rg[0] < 11) return clamp(n, rg[0], rg[1]);
+    return fit(n, rg[0], rg[1]);
+  }
+  function aev(step, len, note, v, art) { var e = ev(step, len, note, v); if (art) e.art = art; return e; }
+  function byStep(list) {
+    var g = {};
+    list.forEach(function (e) { (g[e.step] = g[e.step] || []).push(e); });
+    return Object.keys(g).map(Number).sort(function (a, b) { return a - b; }).map(function (s) {
+      return g[s].sort(function (a, b) { return a.note - b.note; });
+    });
+  }
+  function mono(list, pickTop) { // eine Stimme, Überlappungen gekürzt
+    var out = byStep(list).map(function (grp) { var e = pickTop ? grp[grp.length - 1] : grp[0]; return { step: e.step, len: e.len, note: e.note, vel: e.vel, art: e.art }; });
+    for (var i = 0; i + 1 < out.length; i++) out[i].len = Math.max(1, Math.min(out[i].len, out[i + 1].step - out[i].step));
+    return out;
+  }
+  function chordType(ctx, off) {
+    var t = chordIntervals(ctx, off), a = t[1] - t[0], b = t[2] - t[0];
+    if (a === 7 || b === 12) return b === 12 && a === 6 ? 'dim' : 'pow';
+    if (b === 6) return 'dim';
+    return a === 3 ? 'min' : 'maj';
+  }
+  function gripNotes(ctx, off, power) {
+    var pc = ((ctx.root + off) % 12 + 12) % 12;
+    var type = power ? 'pow' : chordType(ctx, off);
+    var fE = ((pc - 4) % 12 + 12) % 12, fA = ((pc - 9) % 12 + 12) % 12;
+    var useE = fE <= 7 || fA > 7, f = useE ? fE : fA, sh = GRIPS[useE ? 'E' : 'A'][type];
+    var out = [];
+    sh.forEach(function (o, i) { if (o !== null) out.push(TUNING[i] + f + o); });
+    return out;
+  }
+  function arc(i, n) { return 0.8 + 0.2 * Math.sin(Math.PI * (i + 0.5) / Math.max(1, n)); }
+  function chordGroups(ctx) {
+    var ch = ctx.chords, g = [], i = 0;
+    while (i < 4) { var j = i; while (j + 1 < 4 && ch[j + 1] === ch[i]) j++; g.push({ step: i * 8, len: (j - i + 1) * 8, off: ch[i] }); i = j + 1; }
+    return g;
+  }
+  function tension(ctx) { return ctx.role === 'B' || ctx.role === 'PEAK' || ctx.role === 'BREAK'; }
+  function quiet(ctx) { return ctx.role === 'INTRO' || ctx.role === 'OUTRO' || (ctx.role === 'BREAK' && ctx.dens < 0.35); }
+
+  // Atempause: keine Phrase länger als 24 Schritte (1,5 Takte) ohne Lücke, auch über die Pattern-Schleife
+  function breathe(v) {
+    var out = [], ps = 0, pe = -1;
+    v.forEach(function (e0) {
+      var e = { step: e0.step, len: Math.min(e0.len, 22), note: e0.note, vel: e0.vel, art: e0.art };
+      if (e.step > pe) ps = e.step;
+      else if (e.step + e.len - ps > 24) {
+        var prev = out[out.length - 1];
+        if (prev.len >= 2) { prev.len -= 1; ps = e.step; } else return;
+      }
+      out.push(e); pe = e.step + e.len;
+    });
+    if (out.length > 1 && out[0].step === 0) {
+      var last = out[out.length - 1];
+      if (last.step + last.len >= STEPS) {
+        var fe = out[0].step + out[0].len, k = 1;
+        while (k < out.length && out[k].step <= fe) { fe = Math.max(fe, out[k].step + out[k].len); k++; }
+        var ls = last.step, q = out.length - 2;
+        while (q >= 0 && out[q].step + out[q].len >= ls) { ls = out[q].step; q--; }
+        if ((STEPS - ls) + fe > 24) { if (last.len >= 2) last.len -= 1; else out.pop(); }
+      }
+    }
+    return out;
+  }
+  function phraseArts(v, style, stabs) {
+    var pe = -1;
+    v.forEach(function (e, i) {
+      var start = e.step > pe;
+      var next = v[i + 1], tied = next && next.step === e.step + e.len;
+      if (stabs) e.art = start ? 'accent' : 'stacc';
+      else if (start) e.art = style === 'ambient' ? 'legato' : 'accent';
+      else if (e.len <= 1) e.art = 'stacc';
+      else if (tied || e.len >= 2) e.art = 'legato';
+      pe = e.step + e.len;
+    });
+    return v;
+  }
+  function windWriter(ctx, tid, m, evs, rg, r) {
+    var out = [], stabs = tid === 'lead' && (ctx.style === 'funk' || ctx.inst.lead === 'orchhit');
+    var nVoices = tid === 'lead' ? 1 : 3;
+    // Lead-Melodie etwas höher, damit darunter Platz für den Satz bleibt
+    var mrg = tid === 'lead' && rg[1] - rg[0] >= 19 ? [rg[0] + 7, rg[1]] : rg;
+    var groups = byStep(evs.map(function (e) { return { step: e.step, len: e.len, note: fitIn(e.note, mrg), vel: e.vel }; }));
+    for (var vi = 0; vi < nVoices; vi++) {
+      var voice = [];
+      groups.forEach(function (g) {
+        var uniq = []; g.forEach(function (e) { if (!uniq.some(function (u) { return u.note === e.note; })) uniq.push(e); });
+        var e = uniq[uniq.length - 1 - vi];
+        if (e) voice.push({ step: e.step, len: stabs ? Math.min(e.len, 2) : e.len, note: e.note, vel: e.vel });
+      });
+      voice = mono(voice, true);
+      voice = phraseArts(breathe(voice), ctx.style, stabs);
+      out = out.concat(voice);
+    }
+    if (tid === 'lead') { // Bläsersatz: 2. (und 3.) Stimme
+      var mel = out.slice();
+      mel.forEach(function (e) {
+        var adds = [];
+        if (ctx.style === 'march') {
+          if (e.art === 'accent' || e.step % 8 === 0) adds.push(e.note - (r.chance(0.5) ? 5 : 7));
+        } else if (stabs) {
+          var th = inScale(ctx.sc, e.note - 3 - ctx.root) ? 3 : 4;
+          adds.push(e.note - th);
+          var n1 = e.note - th; // zweite Terz darunter (Dreiklang im Satz)
+          if (ctx.dens > 0.5) adds.push(n1 - (inScale(ctx.sc, n1 - 3 - ctx.root) ? 3 : 4));
+        } else if (e.art === 'accent' && r.chance(0.3)) adds.push(e.note - 5);
+        adds.forEach(function (n) { if (n >= rg[0] && n < e.note) out.push({ step: e.step, len: e.len, note: n, vel: e.vel * 0.85, art: e.art }); });
+      });
+    }
+    return out;
+  }
+  function bowWriter(ctx, tid, m, evs, rg, r) {
+    var maxPoly = m === 'strings_ens' ? 4 : 2, out = [];
+    var pizz = quiet(ctx) && tid !== 'bass' && ctx.style !== 'ambient';
+    var pe = -1;
+    byStep(evs.map(function (e) { return { step: e.step, len: e.len, note: fitIn(e.note, rg), vel: e.vel }; })).forEach(function (g, gi, all) {
+      var uniq = []; g.forEach(function (e) { if (!uniq.some(function (u) { return u.note === e.note; })) uniq.push(e); });
+      if (uniq.length > maxPoly) uniq = maxPoly === 2 ? [uniq[0], uniq[uniq.length - 1]] : uniq.slice(uniq.length - maxPoly);
+      var e0 = uniq[0], next = all[gi + 1], art;
+      var prevSame = out.length && out[out.length - 1].note === e0.note;
+      if (pizz) art = 'pizz';
+      else if (e0.len >= 8 && tension(ctx) && r.chance(0.4)) art = 'trem';
+      else if (e0.len <= 1 || (prevSame && e0.len <= 2)) art = 'stacc';
+      else if ((next && next[0].step <= e0.step + e0.len + 1) || e0.step <= pe + 1) art = 'legato';
+      uniq.forEach(function (e) { out.push({ step: e.step, len: pizz ? Math.min(e.len, 2) : e.len, note: e.note, vel: pizz ? e.vel * 0.8 : e.vel, art: art }); });
+      pe = e0.step + e0.len;
+    });
+    return out;
+  }
+  // Ensemble-Pad: weite Lage, Bass + 3 Oberstimmen mit kleinster Bewegung
+  function ensPad(ctx, rg, r) {
+    var out = [], prev = null, v = 0.5 + 0.2 * ctx.dens;
+    var quietMode = quiet(ctx) && r.chance(0.6), trem = tension(ctx) && r.chance(0.35);
+    chordGroups(ctx).forEach(function (g) {
+      var t = chordIntervals(ctx, g.off), pcs = t.map(function (x) { return ((ctx.root + x) % 12 + 12) % 12; });
+      var bass = fitIn(ctx.root + t[0], [rg[0], rg[0] + 11]);
+      var cand = [];
+      for (var n = bass + 7; n <= rg[1]; n++) if (pcs.indexOf(n % 12) >= 0) cand.push(n);
+      var best = null, bestCost = 1e9;
+      for (var a = 0; a < cand.length; a++) for (var b = a + 1; b < cand.length; b++) for (var c = b + 1; c < cand.length; c++) {
+        var x = cand[a], y = cand[b], z = cand[c];
+        if (y - x < 3 || z - y < 3 || z - x < 9) continue;
+        var set = [x % 12, y % 12, z % 12];
+        if (pcs.length > 1 && set.indexOf(pcs[1]) < 0 && pcs[1] !== pcs[2]) continue;
+        var cost = prev ? Math.abs(x - prev[0]) + Math.abs(y - prev[1]) + Math.abs(z - prev[2]) : Math.abs(z - 69) + Math.abs(x - 60);
+        if (cost < bestCost) { bestCost = cost; best = [x, y, z]; }
+      }
+      if (!best) best = cand.slice(-3);
+      prev = best;
+      var notes = [bass].concat(best);
+      if (quietMode) {
+        for (var s = g.step; s < g.step + g.len; s += 4) notes.forEach(function (nn, i) { if (i === 0 || s % 8 === 0) out.push({ step: s, len: 2, note: nn, vel: v * 0.75, art: 'pizz' }); });
+      } else {
+        notes.forEach(function (nn) { out.push({ step: g.step, len: g.len, note: nn, vel: v, art: trem ? 'trem' : 'legato' }); });
+      }
+    });
+    return out;
+  }
+  // Klavier/Harfe/Marimba: Zweihand-Denken
+  function keysWriter(ctx, tid, m, evs, rg, r) {
+    var out = [], v0 = 0.55 + 0.25 * ctx.dens, roll = m === 'marimba';
+    var lhRange = [rg[0], Math.min(rg[1], rg[0] + 11)], rhLo = Math.min(rg[1] - 11, lhRange[1] + 1);
+    function rhChord(off) {
+      return chordIntervals(ctx, off).map(function (x) { return fit(ctx.root + x, rhLo, rhLo + 11); }).sort(function (a, b) { return a - b; });
+    }
+    if (tid === 'pad') {
+      chordGroups(ctx).forEach(function (g, gi) {
+        var lh = fitIn(ctx.root + bassOff(g.off), lhRange), rh = rhChord(g.off);
+        out.push({ step: g.step, len: g.len, note: lh, vel: v0, art: roll ? 'trem' : 'legato' });
+        if (ctx.style === 'funk') { // Comping: synkopische Akkorde
+          [0, 3, 6].forEach(function (o) { if (o < g.len && (o === 0 || r.chance(0.6))) rh.forEach(function (n) { out.push({ step: g.step + o, len: 2, note: n, vel: (o === 0 ? 0.85 : 0.65) + jit(r, 0.04), art: 'stacc' }); }); });
+        } else if (roll) {
+          rh.forEach(function (n) { out.push({ step: g.step, len: g.len, note: n, vel: v0 * 0.8, art: 'trem' }); });
+        } else { // gebrochener Akkord in Achteln mit Velocity-Bogen
+          var fig = m === 'harp' ? rh.concat([rh[0] + 12, rh[1] + 12]) : [rh[0], rh[1], rh[2], rh[1]];
+          var cnt = Math.floor(g.len / 2);
+          for (var i = 0; i < cnt; i++) out.push({ step: g.step + i * 2, len: m === 'harp' ? g.len - i * 2 : 2, note: fig[i % fig.length], vel: v0 * arc(i, cnt), art: m === 'harp' ? null : 'legato' });
+        }
+      });
+      return out;
+    }
+    if (tid === 'riff' || tid === 'bass') { // Stabs: rechte Hand eng, linke Hand Grundton auf Betonungen
+      byStep(evs).forEach(function (g) {
+        var e = g[0], off = chordAt(ctx, e.step), rh = rhChord(off), acc = e.vel >= 0.8 || e.step % 8 === 0;
+        var art = e.len <= 2 ? 'stacc' : 'legato';
+        if (tid === 'riff') rh.forEach(function (n) { out.push({ step: e.step, len: e.len, note: n, vel: e.vel, art: art }); });
+        if (acc || tid === 'bass') out.push({ step: e.step, len: e.len, note: fitIn(ctx.root + bassOff(off), lhRange), vel: Math.min(1, e.vel + 0.05), art: tid === 'bass' ? null : art });
+      });
+      return out;
+    }
+    // Lead: Melodie rechts, linke Hand gebrochene Akkordtöne an Akkordwechseln
+    var mel = mono(evs, true), melLo = Math.min(rg[1] - 12, rg[0] + 7);
+    mel.forEach(function (e, i) {
+      out.push({ step: e.step, len: e.len, note: fitIn(e.note, [melLo, rg[1]]), vel: e.vel * arc(i, mel.length), art: roll && e.len >= 4 ? 'trem' : (e.len >= 3 ? 'legato' : null) });
+    });
+    chordGroups(ctx).forEach(function (g) {
+      var t = chordIntervals(ctx, g.off), lh = [t[0], t[2], t[0] + 12].map(function (x) { return fitIn(ctx.root + x, lhRange); });
+      var stepW = m === 'harp' ? 1 : 2;
+      lh.forEach(function (n, i) { out.push({ step: g.step + i * stepW, len: Math.max(1, g.len - i * stepW), note: n, vel: 0.45 + 0.1 * (2 - i), art: roll ? null : 'legato' }); });
+    });
+    return out;
+  }
+  function guitarWriter(ctx, tid, m, evs, rg, r) {
+    var out = [], electric = m !== 'guitar_nylon';
+    if (tid === 'pad') { // Anschlagmuster Ab/Auf in Achteln
+      chordGroups(ctx).forEach(function (g) {
+        var grip = gripNotes(ctx, g.off, ctx.power).filter(function (n) { return n <= rg[1]; });
+        for (var s = g.step; s < g.step + g.len; s += 2) {
+          var down = s % 4 === 0, use = down ? grip : grip.slice(-3);
+          if (!down && r.chance(0.3)) continue;
+          use.forEach(function (n) { out.push({ step: s, len: 2, note: n, vel: (down ? 0.75 : 0.55) + jit(r, 0.04), art: null }); });
+        }
+      });
+      return out;
+    }
+    if (tid === 'lead') {
+      var mel = mono(evs, true), prev = null;
+      mel.forEach(function (e) {
+        var n = fitIn(e.note, rg), art = null;
+        if (prev && Math.abs(n - prev.note) >= 3 && prev.step + prev.len === e.step && r.chance(0.2)) art = 'slide';
+        else if (e.len >= 4 && r.chance(0.06)) art = 'harm';
+        else if (e.len <= 1 && electric) art = 'mute';
+        var o = { step: e.step, len: e.len, note: n, vel: e.vel, art: art }; out.push(o); prev = o;
+      });
+      return out;
+    }
+    byStep(evs).forEach(function (g) {
+      var e = g[g.length - 1], s = g[0].step, down = s % 2 === 0;
+      if (g.length >= 2) { // Griff statt freier Akkordtöne
+        var grip = gripNotes(ctx, chordAt(ctx, s), ctx.power || (g.length === 3 && g[1].note - g[0].note === 7)).filter(function (n) { return n <= rg[1]; });
+        var acc = e.vel >= 0.8;
+        var use = down ? (acc ? grip : grip.slice(0, Math.min(4, grip.length))) : grip.slice(-3);
+        if (g.length === 2 && !acc) use = grip.slice(-2);
+        use.forEach(function (n) { out.push({ step: s, len: g[0].len, note: n, vel: (down ? 1 : 0.82) * e.vel, art: !acc && e.vel < 0.5 && electric ? 'mute' : (acc && g[0].len <= 2 ? 'accent' : null) }); });
+      } else {
+        var art = (g[0].len <= 1 && g[0].vel < 0.85) ? (electric ? 'mute' : 'stacc') : (g[0].len >= 4 && r.chance(0.06) ? 'harm' : null);
+        out.push({ step: s, len: g[0].len, note: Math.max(40, fitIn(g[0].note, rg)), vel: g[0].vel * (down ? 1 : 0.85), art: art });
+      }
+    });
+    return out;
+  }
+  function bassWriter(ctx, tid, m, evs, rg, r) {
+    var out = [], prev = null;
+    mono(evs, false).forEach(function (e) {
+      var n = fitIn(e.note, rg), art = null;
+      if (e.vel >= 0.97 && e.len <= 1) art = 'accent';
+      else if (e.vel < 0.35) art = 'mute';
+      else if (prev && Math.abs(n - prev.note) >= 5 && prev.step + prev.len === e.step && e.len >= 2 && r.chance(0.25)) art = 'slide';
+      else if (e.len >= 4 && (ctx.role === 'BREAK' || ctx.role === 'INTRO') && r.chance(0.05)) art = 'harm';
+      else if (m === 'bass_upright' && e.len <= 1) art = 'stacc';
+      var o = { step: e.step, len: e.len, note: n, vel: e.vel, art: art }; out.push(o); prev = o;
+    });
+    return out;
+  }
+  // Pauke/Röhrenglocken/Platte: Tonika/Quinte auf Schwerpunkten, Wirbel als trem
+  function percWriter(ctx, tid, m, evs, rg, r) {
+    var out = [];
+    var tonic = fitIn(ctx.root, rg), fifth = fitIn(ctx.root + 7, rg);
+    if (m === 'timpani' && fifth > tonic && fifth - 12 >= rg[0]) fifth -= 12;
+    if (m === 'plate') {
+      byStep(evs).forEach(function (g) { var e = g[g.length - 1]; if (e.vel >= 0.8 || e.step % 16 === 0) out.push({ step: e.step, len: 2, note: fitIn(e.note, rg), vel: e.vel, art: 'accent' }); });
+      return out;
+    }
+    var roll = ctx.fill || ctx.role === 'BREAK' || (ctx.role === 'PEAK' && r.chance(0.3));
+    var beats = m === 'tubular' ? [0, 16] : [0, 8, 16, 24];
+    if (m === 'tubular' && ctx.role === 'PEAK') beats = [0, 8, 16, 24];
+    beats.forEach(function (s) {
+      if (roll && s >= 24) return;
+      var n = chordAt(ctx, s) === 0 ? tonic : fifth, len = m === 'tubular' ? 16 : 4;
+      if (m === 'tubular' && beats.length === 4) len = 8;
+      out.push({ step: s, len: len, note: n, vel: s % 16 === 0 ? 0.95 : 0.75, art: s === 0 ? 'accent' : null });
+    });
+    if (m === 'timpani' && ctx.dens > 0.6 && !quiet(ctx)) [6, 22].forEach(function (s) { out.push({ step: s, len: 2, note: tonic, vel: 0.6, art: 'stacc' }); });
+    if (roll) out.push({ step: 24, len: 8, note: tonic, vel: 0.85, art: 'trem' });
+    if (quiet(ctx)) out = out.filter(function (e) { return e.step % 16 === 0; });
+    return out;
+  }
+  function kitWriter(ctx, evs) {
+    return byStep(evs).map(function (g) { var s = g[0].step; return { step: s, len: 1, note: s % 8 === 0 ? 0 : (s % 8 === 4 ? 1 : 2), vel: g[0].vel, art: null }; });
+  }
+  function idiom(ctx, tid, m, evs, r) {
+    var info = modelInfo(m), rg = modelRange(tid, m), res;
+    if (m === 'kit') res = kitWriter(ctx, evs);
+    else if (m === 'strings_ens' && tid === 'pad') res = ensPad(ctx, rg, r);
+    else if (info.f === 'bow') res = bowWriter(ctx, tid, m, evs, rg, r);
+    else if (info.f === 'wind') res = windWriter(ctx, tid, m, evs, rg, r);
+    else if (m === 'piano' || m === 'harp' || m === 'marimba') res = keysWriter(ctx, tid, m, evs, rg, r);
+    else if (m === 'bass_upright' || m === 'bass_electric') res = bassWriter(ctx, tid, m, evs, rg, r);
+    else if (info.f === 'pluck') res = guitarWriter(ctx, tid, m, evs, rg, r);
+    else res = percWriter(ctx, tid, m, evs, rg, r);
+    // Abschluss: Umfang, gültige Spielweisen, Dubletten
+    var seen = {}, out = [];
+    res.forEach(function (e) {
+      if (e.step < 0 || e.step >= STEPS) return;
+      var n = fitIn(Math.round(e.note), rg), k = e.step + ':' + n;
+      var art = e.art && e.art !== 'norm' && info.arts.indexOf(e.art) >= 0 ? e.art : null;
+      var o = aev(e.step, e.len, n, e.vel, art);
+      if (seen[k]) { if (o.vel > seen[k].vel) { seen[k].vel = o.vel; } return; }
+      seen[k] = o; out.push(o);
+    });
+    return out.sort(function (a, b) { return a.step - b.step || a.note - b.note; });
+  }
+  function buildFull(ctx, tid, r, acKey) {
+    var out = buildTrack(ctx, tid, r), m = ctx.models[tid];
+    if (m && tid !== 'drums' && tid !== 'vox') out = idiom(ctx, tid, m, out, IG.rng(acKey + '|ac|' + m));
+    return out;
+  }
+  function assignAcoustic(tracks, style, acoustic, key) {
+    if (!(acoustic > 0)) return;
+    var plan = AC_PLAN[style], r = IG.rng(key + '|acoustic');
+    var n = acoustic >= 0.15 ? Math.max(1, Math.round(acoustic * plan.length)) : 0;
+    plan.forEach(function (p, i) {
+      var model = r.pick(p[1]);
+      if (i >= n) return;
+      var t = tracks[TRACK_IDS.indexOf(p[0])];
+      t.device = 'acoustic';
+      t.params = { model: model };
+    });
+    if (acoustic > 0.7 && (style === 'funk' || style === 'ambient')) { tracks[0].device = 'drum'; tracks[0].preset = 'Akustik-Kit'; }
+  }
+
   // ---------- Arrangement ----------
   function sortTracks(a) {
     return a.filter(function (t, i) { return a.indexOf(t) === i; })
@@ -737,6 +1111,7 @@ window.IG = window.IG || {};
     if (!CFG[style]) style = IG.rng(seed + '|style').pick(['march', 'techno', 'funk', 'ambient']);
     var cfg = CFG[style];
     var intensity = clamp(num(opts.intensity, 0.6), 0, 1), darkness = clamp(num(opts.darkness, 0.6), 0, 1);
+    var acoustic = clamp(num(opts.acoustic, 0.35), 0, 1);
     var key = seed + '|' + style;
     var r = IG.rng(key + '|song');
     var br = STYLES[style].bpm;
@@ -766,11 +1141,12 @@ window.IG = window.IG || {};
       tracks: tracks,
       patterns: {},
       arrangement: [],
-      gen: { intensity: intensity, darkness: darkness }
+      gen: { intensity: intensity, darkness: darkness, acoustic: acoustic }
     };
+    assignAcoustic(tracks, style, acoustic, key);
     PATTERN_IDS.forEach(function (pid) {
       var ctx = makeContext(song, pid), p = {};
-      TRACK_IDS.forEach(function (tid) { p[tid] = buildTrack(ctx, tid, IG.rng(key + '|' + ctx.role + '|' + tid)); });
+      TRACK_IDS.forEach(function (tid) { var k = key + '|' + ctx.role + '|' + tid; p[tid] = buildFull(ctx, tid, IG.rng(k), k); });
       song.patterns[pid] = p;
     });
     song.arrangement = buildArrangement(song, cfg, IG.rng(key + '|arr'), intensity, voxOn);
@@ -783,7 +1159,8 @@ window.IG = window.IG || {};
     seed = String(seed);
     var ctx = makeContext(song, patternId);
     if (trackId === 'lead') ctx.motif = makeMotif(IG.rng(seed + '|motif'), ctx.style, ctx.intensity);
-    song.patterns[patternId][trackId] = buildTrack(ctx, trackId, IG.rng(seed + '|' + ctx.role + '|' + trackId));
+    var k = seed + '|' + ctx.role + '|' + trackId;
+    song.patterns[patternId][trackId] = buildFull(ctx, trackId, IG.rng(k), k);
   }
 
   IG.Generator = {

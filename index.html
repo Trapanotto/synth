@@ -11,6 +11,7 @@
 
   <header class="topbar panel">
     <div class="brand"><span class="brand-mark">▣</span> IRONGRID <small>PROZEDURALE KOMMANDO-KONSOLE // MK-II</small></div>
+    <span id="pmHint" class="pm-hint" hidden title="Die physikalische Simulation (AudioWorklet) läuft nur über https:// oder localhost. Hier wird ein vereinfachter Klang verwendet.">AKUSTIK: VEREINFACHT</span>
     <div id="status" class="status">SYSTEM BEREIT</div>
   </header>
 
@@ -38,6 +39,9 @@
       </label>
       <label class="fld">Düsternis <output id="outDark">60</output>
         <input id="rngDark" type="range" min="0" max="100" value="60">
+      </label>
+      <label class="fld">Akustik <output id="outAc">35</output>
+        <input id="rngAc" type="range" min="0" max="100" value="35">
       </label>
       <button id="btnGen" class="btn big">GENERIEREN</button>
     </div>
@@ -103,6 +107,9 @@
       <label id="lenWrap" class="hint">Länge
         <select id="selLen"><option value="1">1/16</option><option value="2">1/8</option><option value="4">1/4</option><option value="8">1/2</option><option value="16">1 Takt</option><option value="32">2 Takte</option></select>
       </label>
+      <label id="artWrap" class="hint">Spielweise
+        <select id="selArt"></select>
+      </label>
       <button id="btnReroll" class="btn sm">Neu würfeln</button>
       <button id="btnClear" class="btn sm warn">Leeren</button>
     </div>
@@ -118,11 +125,61 @@
   <footer class="foot">IRONGRID // alle Klänge rein synthetisch erzeugt</footer>
 </div>
 
+<!-- Geräte-Panel (Desktop: Modal, mobil: Vollbild-Sheet) -->
+<div id="devPanel" class="devpanel" hidden role="dialog" aria-modal="true" aria-labelledby="devTitle">
+  <div id="devSheet" class="dev-sheet">
+    <div class="dev-head">
+      <div class="plate"><span class="screw"></span><div><div id="devTitle" class="dev-title">GERÄT</div><div id="devSub" class="dev-sub"></div></div><span class="screw"></span></div>
+      <button id="devClose" class="btn sm" aria-label="Schließen (Esc)">✕ SCHLIESSEN</button>
+    </div>
+    <div id="devTabs" class="tabs dev-tabs">
+      <button class="tab" data-tab="dev">GERÄT</button>
+      <button class="tab" data-tab="fx">EFFEKT-RACK</button>
+    </div>
+    <div id="devPresetBar" class="presetbar"></div>
+    <div id="devBody" class="devbody"></div>
+    <input id="filePresets" type="file" accept=".json,application/json" hidden>
+  </div>
+</div>
+
+<!-- Live-Spiel-Leiste -->
+<div id="liveBar" class="livebar">
+  <div class="live-head">
+    <button id="liveToggle" class="live-toggle" aria-expanded="false" aria-controls="liveInner">▲ LIVE-SPIEL</button>
+    <span class="live-target">ZIEL <b id="liveTarget">—</b></span>
+  </div>
+  <div id="liveInner" class="live-inner" hidden>
+    <div class="live-ctrls">
+      <span id="octWrap" class="inline"><button id="octDown" class="btn sm" aria-label="Oktave tiefer">OKT −</button><span id="octLbl" class="oct-lbl">—</span><button id="octUp" class="btn sm" aria-label="Oktave höher">OKT +</button></span>
+      <label id="lockWrap" class="chk"><input id="chkLock" type="checkbox"> Skala einrasten</label>
+      <button id="btnRec" class="btn sm rec" aria-pressed="false">● REC</button>
+      <button id="btnUndoRec" class="btn sm" disabled>Rückgängig</button>
+      <button id="btnMidi" class="btn sm">MIDI verbinden</button>
+      <span id="midiStat" class="hint">MIDI: aus</span>
+    </div>
+    <div class="live-play">
+      <div id="liveKeys" class="livekeys"></div>
+      <div class="expr">
+        <div id="xyPad" class="xy" role="slider" aria-label="Ausdruck: X = Position, Y = Druck"><span class="ax y">DRUCK</span><span class="ax x">POSITION</span><span id="xyDot" class="dot"></span></div>
+        <div class="ex-sl">
+          <label>VIBRATO<input id="rngVib" type="range" min="0" max="100" value="0"></label>
+          <label>HELLIGKEIT<input id="rngBright" type="range" min="0" max="100" value="50"></label>
+        </div>
+      </div>
+    </div>
+    <div class="hint live-help">Tastatur: untere Reihe Y/Z X C V B N M (weiß), S D G H J (schwarz) · obere Reihe Q W E R T … = eine Oktave höher · Pads: Y/Z X C V B N bzw. 1–6</div>
+  </div>
+</div>
+
 <script src="js/util.js"></script>
 <script src="js/wav.js"></script>
 <script src="js/visualizer.js"></script>
+<script src="js/fx.js"></script>
+<script src="js/pm.js"></script>
+<script src="js/devices.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/generator.js"></script>
 <script src="js/ui.js"></script>
+<script src="js/ui-devices.js"></script>
 </body>
 </html>
