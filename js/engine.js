@@ -319,7 +319,7 @@ window.IG = window.IG || {};
     var dIn = G(ctx, 1); dIn.channelCount = 1; dIn.channelCountMode = 'explicit'; dIn.channelInterpretation = 'speakers';
     g.dL = ctx.createDelay(2); g.dR = ctx.createDelay(2); g.dL.delayTime.value = 0.36; g.dR.delayTime.value = 0.36;
     var dMerge = ctx.createChannelMerger(2);
-    g.dFb = G(ctx, 0.35); g.dDirtPre = G(ctx, 1); g.dDirtPost = G(ctx, 1); g.dRet = G(ctx, 0);
+    g.dFb = G(ctx, 0.35); g.dDirtPre = G(ctx, 1); g.dDirtPost = G(ctx, 0.33); g.dRet = G(ctx, 0);
     chain(g.gDelay, dIn, BQ(ctx, 'highpass', 280, 0.7), g.dL);
     g.dL.connect(dMerge, 0, 0); g.dL.connect(g.dR); g.dR.connect(dMerge, 0, 1);
     chain(g.dR, BQ(ctx, 'lowpass', 3500, 0.7), BQ(ctx, 'highpass', 250, 0.7), g.dDirtPre, WS(g, '3'), g.dDirtPost, g.dFb, g.dL);
@@ -437,7 +437,8 @@ window.IG = window.IG || {};
     setP(g, 'dfb', g.dFb.gain, 0.28 + del * 0.27, immediate);
     setP(g, 'dret', g.dRet.gain, del * 0.85, immediate);
     var dp = 1 + gr * 4;
-    setP(g, 'ddp', g.dDirtPre.gain, dp, immediate); setP(g, 'ddq', g.dDirtPost.gain, 1 / dp, immediate);
+    // Kurve '3' hat Kleinsignal-Steigung 3/tanh(3) ≈ 3.015 – ausgleichen, sonst Schleifenverstärkung > 1 (Echo klingt nie aus)
+    setP(g, 'ddp', g.dDirtPre.gain, dp, immediate); setP(g, 'ddq', g.dDirtPost.gain, 1 / (dp * 3.015), immediate);
     setP(g, 'fl', g.flRet.gain, gr * 0.55, immediate);
     setP(g, 'cr', g.crRet.gain, gr * 0.6, immediate);
     // Tape
