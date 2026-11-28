@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IRONGRID – Song-Generator</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar panel">
+    <div class="brand"><span class="brand-mark">▣</span> IRONGRID <small>PROZEDURALE KOMMANDO-KONSOLE // MK-II</small></div>
+    <div id="status" class="status">SYSTEM BEREIT</div>
+  </header>
+
+  <!-- Generator -->
+  <section class="panel genbar">
+    <h2>GENERATOR</h2>
+    <div class="row-wrap">
+      <label class="fld">Stil
+        <select id="selStyle"></select>
+      </label>
+      <label class="fld">Seed
+        <span class="inline">
+          <input id="inSeed" type="text" maxlength="24" spellcheck="false" autocomplete="off">
+          <button id="btnDice" class="btn sm" title="Zufälliger Seed">⚄</button>
+        </span>
+      </label>
+      <label class="fld">Tempo <output id="outTempo">AUTO</output>
+        <span class="inline">
+          <input id="rngTempo" type="range" min="60" max="180" value="120">
+          <label class="chk"><input id="chkAuto" type="checkbox" checked> Auto</label>
+        </span>
+      </label>
+      <label class="fld">Intensität <output id="outInt">60</output>
+        <input id="rngInt" type="range" min="0" max="100" value="60">
+      </label>
+      <label class="fld">Düsternis <output id="outDark">60</output>
+        <input id="rngDark" type="range" min="0" max="100" value="60">
+      </label>
+      <button id="btnGen" class="btn big">GENERIEREN</button>
+    </div>
+    <div class="info">
+      <div><span class="k">TITEL</span><span id="infoTitle" class="v title">—</span></div>
+      <div><span class="k">STIL</span><span id="infoStyle" class="v">—</span></div>
+      <div><span class="k">TONART</span><span id="infoKey" class="v">—</span></div>
+      <div><span class="k">BPM</span><span id="infoBpm" class="v">—</span></div>
+      <div><span class="k">LÄNGE</span><span id="infoLen" class="v">—</span></div>
+    </div>
+  </section>
+
+  <!-- Transport + Visualizer + Export -->
+  <section class="panel transport">
+    <div class="tp-left">
+      <h2>TRANSPORT</h2>
+      <div class="row-wrap tp-btns">
+        <button id="btnPlaySong" class="btn">▶ SONG</button>
+        <button id="btnPlayLoop" class="btn">⟳ PATTERN-LOOP</button>
+        <button id="btnStop" class="btn">■ STOP</button>
+      </div>
+      <div class="pos"><span class="k">POSITION</span> <span id="posDisplay">— gestoppt —</span></div>
+      <div class="hint">Leertaste = Play/Stop</div>
+    </div>
+    <div class="tp-vis"><canvas id="vis"></canvas></div>
+    <div class="tp-right">
+      <h2>EXPORT</h2>
+      <button id="btnWav" class="btn">WAV EXPORTIEREN</button>
+      <div class="prog"><div id="wavProg" class="prog-bar"></div></div>
+      <div class="row-wrap">
+        <button id="btnSaveJson" class="btn sm">Song als JSON speichern</button>
+        <button id="btnLoadJson" class="btn sm">JSON laden</button>
+        <button id="btnLink" class="btn sm">Link kopieren</button>
+      </div>
+      <input id="fileJson" type="file" accept=".json,application/json" hidden>
+    </div>
+  </section>
+
+  <!-- Arrangement -->
+  <section class="panel">
+    <h2>ARRANGEMENT</h2>
+    <div id="timeline" class="timeline"></div>
+    <div id="secDetail" class="secdetail"></div>
+  </section>
+
+  <!-- Pattern-Editor -->
+  <section class="panel editor">
+    <h2>PATTERN-EDITOR</h2>
+    <div class="ed-head">
+      <div id="patTabs" class="tabs"></div>
+      <button id="btnDupPat" class="btn sm">Pattern duplizieren</button>
+    </div>
+    <div class="ed-head">
+      <div id="trackTabs" class="tabs">
+        <button class="tab" data-t="drums">DRUMS</button>
+        <button class="tab" data-t="bass">BASS</button>
+        <button class="tab" data-t="riff">RIFF</button>
+        <button class="tab" data-t="lead">LEAD</button>
+        <button class="tab" data-t="pad">PAD</button>
+        <button class="tab" data-t="vox">VOX</button>
+      </div>
+      <span id="gridInfo" class="hint"></span>
+      <label id="lenWrap" class="hint">Länge
+        <select id="selLen"><option value="1">1/16</option><option value="2">1/8</option><option value="4">1/4</option><option value="8">1/2</option><option value="16">1 Takt</option><option value="32">2 Takte</option></select>
+      </label>
+      <button id="btnReroll" class="btn sm">Neu würfeln</button>
+      <button id="btnClear" class="btn sm warn">Leeren</button>
+    </div>
+    <div class="grid-scroll"><div id="grid" class="grid"></div></div>
+  </section>
+
+  <!-- Mixer -->
+  <section class="panel">
+    <h2>MIXER</h2>
+    <div id="mixer" class="mixer"></div>
+  </section>
+
+  <footer class="foot">IRONGRID // alle Klänge rein synthetisch erzeugt</footer>
+</div>
+
+<script src="js/util.js"></script>
+<script src="js/wav.js"></script>
+<script src="js/visualizer.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/generator.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
