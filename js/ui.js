@@ -421,8 +421,12 @@ window.IG = window.IG || {};
     const m = S.song.master;
     const knob = (f, label, v, max) => `<label class="k">${label} <span class="val">${Math.round(v * 100)}</span><input type="range" data-m="${f}" min="0" max="${max}" value="${Math.round(v * 100)}"></label>`;
     $("mixer").innerHTML = strips + `<div class="strip master"><div class="sname">MASTER</div>` +
-      knob("drive", "DRIVE", m.drive, 100) + knob("reverb", "REVERB", m.reverb, 100) + knob("swing", "SWING", S.song.swing || 0, 50) + `</div>`;
+      knob("drive", "DRIVE", m.drive, 100) + knob("reverb", "HALL", m.reverb, 100) + knob("delay", "ECHO", def(m.delay, 0.3), 100) + knob("grit", "DRECK", def(m.grit, 0.5), 100) +
+      knob("swing", "SWING", S.song.swing || 0, 50) + `</div><div class="strip master"><div class="sname">LIVE-GEFÜHL</div>` +
+      knob("humanize", "MENSCHLICH", def(m.humanize, 0.5), 100) + knob("tape", "BAND", def(m.tape, 0.4), 100) +
+      knob("width", "BREITE", def(m.width, 0.5), 100) + knob("pump", "PUMPEN", def(m.pump, 0.3), 100) + `</div>`;
   }
+  function def(v, d) { return typeof v === "number" && isFinite(v) ? v : d; }
   function applyMix() { if (S.eng && typeof S.eng.applyMix === "function") S.eng.applyMix(); }
   function onMixer(e) {
     const t = e.target;
