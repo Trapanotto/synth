@@ -1,1040 +1,660 @@
 window.IG = window.IG || {};
+/* IG.Generator v3 – Komposition: Stil-Tabellen + gemeinsame Infrastruktur (Akkordplan je Formteil, Hook-/Melodie-
+   generator mit Phrasenform, Stimmführung, Groove-/Bass-/Comping-Bibliotheken, Mix-Voreinstellungen). Deterministisch über IG.rng. */
 (function (IG) {
   'use strict';
 
-  // ---------- Konstanten ----------
-  var STEPS = 32;
-  var DRUM_ROWS = ['kick', 'snare', 'hat', 'ohat', 'tom', 'perc'];
-  var RANGE = { bass: [28, 55], riff: [40, 67], lead: [60, 88], pad: [48, 76], stab: [52, 84] };
+  var SPB = 16;
   var FALLBACK_SCALES = {
     minor: [0, 2, 3, 5, 7, 8, 10], phrygian: [0, 1, 3, 5, 7, 8, 10], dorian: [0, 2, 3, 5, 7, 9, 10],
-    harmonicMinor: [0, 2, 3, 5, 7, 8, 11], minorPent: [0, 3, 5, 7, 10], blues: [0, 3, 5, 6, 7, 10],
-    locrian: [0, 1, 3, 5, 6, 8, 10]
+    harmonicMinor: [0, 2, 3, 5, 7, 8, 11], minorPent: [0, 3, 5, 7, 10], blues: [0, 3, 5, 6, 7, 10], locrian: [0, 1, 3, 5, 6, 8, 10]
   };
+  var EXTRA_SCALES = { major: [0, 2, 4, 5, 7, 9, 11], mixolydian: [0, 2, 4, 5, 7, 9, 10], lydian: [0, 2, 4, 6, 7, 9, 11],
+    majorPent: [0, 2, 4, 7, 9], melodicMinor: [0, 2, 3, 5, 7, 9, 11], phrygianDominant: [0, 1, 4, 5, 7, 8, 10] };
+  // fehlende Skalen nur ergänzen (nichts ändern)
+  if (IG.Music && IG.Music.SCALES) { for (var sk in EXTRA_SCALES) if (!IG.Music.SCALES[sk]) IG.Music.SCALES[sk] = EXTRA_SCALES[sk].slice(); }
+  var LOCAL_SCALES = null;
+  function scales() {
+    if (IG.Music && IG.Music.SCALES) return IG.Music.SCALES;
+    if (!LOCAL_SCALES) { LOCAL_SCALES = {}; var k; for (k in FALLBACK_SCALES) LOCAL_SCALES[k] = FALLBACK_SCALES[k]; for (k in EXTRA_SCALES) LOCAL_SCALES[k] = EXTRA_SCALES[k]; }
+    return LOCAL_SCALES;
+  }
+  function scaleArr(name) { var s = scales(); return s[name] || FALLBACK_SCALES[name] || EXTRA_SCALES[name] || FALLBACK_SCALES.minor; }
 
-  var STYLES = {
-    march: { label: 'Industrial Metal March', bpm: [108, 128] },
-    techno: { label: 'Industrial Techno / EBM', bpm: [126, 140] },
-    funk: { label: 'Funk / Hip-Hop Groove', bpm: [90, 108] },
-    ambient: { label: 'Dark Ambient', bpm: [70, 96] }
-  };
-
-  // Stil-Konfiguration (Instrumente, Mix, Aufbau-Reihenfolge, Skalen, Akkordfolgen als Halbtonabstände)
-  var CFG = {
-    march: {
-      inst: { drums: 'industrial', bass: 'synthbass', riff: 'guitar', lead: 'sawlead', pad: 'choir', vox: 'robot' },
-      vol: { drums: 0.9, bass: 0.78, riff: 0.72, lead: 0.55, pad: 0.45, vox: 0.65 },
-      master: { drive: 0.45, reverb: 0.25 },
-      order: ['drums', 'pad', 'bass', 'riff', 'lead'],
-      outro: ['pad', 'drums', 'bass', 'riff', 'lead'],
-      brk: ['pad', 'lead'],
-      voxProb: 1,
-      scales: { light: ['minor', 'harmonicMinor', 'phrygian', 'minor'], dark: ['phrygian', 'locrian', 'harmonicMinor', 'phrygian'] },
-      prog: [[0, 0, 8, 10], [0, 0, 8, 8], [0, 10, 8, 10], [0, 0, 3, 10], [0, 8, 0, 10]],
-      progDark: [[0, 0, 1, 1], [0, 1, 0, 6], [0, 8, 1, 0], [0, 0, 6, 1], [0, 0, 8, 1]],
-      swing: [0, 0]
-    },
-    techno: {
-      inst: { drums: 'techno', bass: 'ebmbass', riff: 'stab', lead: 'squarelead', pad: 'darkpad', vox: 'robot' },
-      vol: { drums: 0.92, bass: 0.8, riff: 0.6, lead: 0.5, pad: 0.42, vox: 0.6 },
-      master: { drive: 0.3, reverb: 0.22 },
-      order: ['drums', 'bass', 'riff', 'pad', 'lead'],
-      outro: ['drums', 'pad', 'bass', 'riff', 'lead'],
-      brk: ['pad', 'lead', 'riff'],
-      voxProb: 0.6,
-      scales: { light: ['minor', 'phrygian', 'dorian', 'minor'], dark: ['phrygian', 'locrian', 'harmonicMinor', 'phrygian'] },
-      prog: [[0, 0, 0, 8], [0, 0, 10, 8], [0, 0, 3, 3], [0, 8, 0, 10], [0, 0, 5, 5]],
-      progDark: [[0, 1, 0, 1], [0, 0, 1, 1], [0, 6, 0, 1], [0, 0, 8, 1]],
-      swing: [0, 0.06]
-    },
-    funk: {
-      inst: { drums: 'break', bass: 'slapbass', riff: 'clav', lead: 'orchhit', pad: 'strings', vox: 'robot' },
-      vol: { drums: 0.88, bass: 0.82, riff: 0.55, lead: 0.5, pad: 0.4, vox: 0.6 },
-      master: { drive: 0.18, reverb: 0.16 },
-      order: ['drums', 'bass', 'riff', 'pad', 'lead'],
-      outro: ['drums', 'bass', 'pad', 'riff', 'lead'],
-      brk: ['bass', 'pad', 'lead'],
-      voxProb: 0.7,
-      scales: { light: ['dorian', 'minorPent', 'blues', 'dorian'], dark: ['minor', 'blues', 'minorPent', 'phrygian'] },
-      prog: [[0, 0, 5, 5], [0, 0, 10, 10], [0, 5, 0, 5], [0, 3, 5, 3], [0, 10, 5, 0]],
-      progDark: [[0, 0, 8, 10], [0, 0, 1, 1], [0, 8, 0, 8]],
-      swing: [0.15, 0.3]
-    },
-    ambient: {
-      inst: { drums: 'ambient', bass: 'subbass', riff: 'drone', lead: 'bell', pad: 'darkpad', vox: 'robot' },
-      vol: { drums: 0.6, bass: 0.75, riff: 0.55, lead: 0.5, pad: 0.6, vox: 0.4 },
-      master: { drive: 0.1, reverb: 0.6 },
-      order: ['pad', 'riff', 'bass', 'lead', 'drums'],
-      outro: ['riff', 'pad', 'bass', 'lead', 'drums'],
-      brk: ['pad', 'riff', 'lead'],
-      voxProb: 0,
-      scales: { light: ['minor', 'dorian', 'harmonicMinor', 'minor'], dark: ['phrygian', 'locrian', 'harmonicMinor', 'phrygian'] },
-      prog: [[0, 0, 8, 8], [0, 0, 3, 3], [0, 0, 10, 10], [0, 0, 5, 5]],
-      progDark: [[0, 0, 1, 1], [0, 0, 6, 6], [0, 0, 8, 1]],
-      swing: [0, 0]
-    }
-  };
-
-  var ROLE_MOD = { INTRO: -0.25, A: 0, B: 0.1, BREAK: -0.4, PEAK: 0.25, OUTRO: -0.3 };
-
-  // ---------- Hilfen ----------
-  function scales() { return (IG.Music && IG.Music.SCALES) || FALLBACK_SCALES; }
-  function scaleArr(name) { var s = scales(); return s[name] || FALLBACK_SCALES[name] || FALLBACK_SCALES.minor; }
-  function degreeMidi(root, sc, deg) { var n = sc.length, o = Math.floor(deg / n); return root + sc[deg - o * n] + 12 * o; }
+  // ---------- kleine Helfer ----------
   function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
   function num(x, d) { x = +x; return isFinite(x) ? x : d; }
   function vel(x) { return Math.round(clamp(x, 0.05, 1) * 100) / 100; }
-  function fit(n, lo, hi) { while (n > hi) n -= 12; while (n < lo) n += 12; return n; }
-  function fitR(n, rng) { return fit(n, rng[0], rng[1]); }
-  function zeros() { var a = []; for (var i = 0; i < STEPS; i++) a.push(0); return a; }
-  function emptyDrums() { var d = {}; DRUM_ROWS.forEach(function (k) { d[k] = zeros(); }); return d; }
-  function ev(step, len, note, v) {
-    step = clamp(Math.round(step), 0, STEPS - 1);
-    len = clamp(Math.round(len), 1, STEPS - step);
-    return { step: step, len: len, note: note, vel: vel(v) };
+  function r4(x) { return Math.round(x * 10000) / 10000; }
+  function pc(n) { return ((n % 12) + 12) % 12; }
+  function fit(n, lo, hi) { if (hi - lo < 11) return clamp(n, lo, hi); while (n > hi) n -= 12; while (n < lo) n += 12; return n; }
+  function mixO(a, b) { var o = {}, k; for (k in a) o[k] = a[k]; for (k in b) o[k] = b[k]; return o; }
+  function cp(x) { return JSON.parse(JSON.stringify(x)); }
+  function wpick(r, items, wf) {
+    var tot = 0, i; for (i = 0; i < items.length; i++) tot += Math.max(0, wf(items[i]));
+    if (!(tot > 0)) return items[0];
+    var x = r() * tot;
+    for (i = 0; i < items.length; i++) { x -= Math.max(0, wf(items[i])); if (x <= 0) return items[i]; }
+    return items[items.length - 1];
   }
-  function hit(row, s, v) { if (s >= 0 && s < STEPS && v > row[s]) row[s] = vel(v); }
-  function jit(r, a) { return (r() - 0.5) * 2 * a; }
-  function bassOff(off) { return off >= 7 ? off - 12 : off; }
-  function inScale(sc, semi) { return sc.indexOf(((semi % 12) + 12) % 12) >= 0; }
-  // Onsets in Folge-Längen umrechnen
-  function setLens(list, maxLen) {
-    list.sort(function (a, b) { return a.step - b.step; });
-    for (var i = 0; i < list.length; i++) {
-      var next = STEPS;
-      for (var j = i + 1; j < list.length; j++) if (list[j].step > list[i].step) { next = list[j].step; break; }
-      list[i].len = clamp(Math.min(maxLen, next - list[i].step), 1, STEPS - list[i].step);
-    }
-    return list;
+  function pickOne(r, x) { return Array.isArray(x) ? r.pick(x) : x; }
+  function notesWithPc(pcs, lo, hi) { var o = []; for (var n = lo; n <= hi; n++) if (pcs.indexOf(pc(n)) >= 0) o.push(n); return o; }
+  function nearestPc(pcs, target, lo, hi) {
+    var best = null, bd = 1e9;
+    notesWithPc(pcs, lo, hi).forEach(function (n) { var d = Math.abs(n - target); if (d < bd) { bd = d; best = n; } });
+    return best === null ? fit(target, lo, hi) : best;
   }
+  function stepPcs(n, dir, pcs) { var k = n; for (var i = 0; i < 13; i++) { k += dir; if (pcs.indexOf(pc(k)) >= 0) return k; } return n + dir; }
+  function metricVel(t) { var p = ((t % 16) + 16) % 16; return p === 0 ? 1 : (p === 8 ? 0.92 : (p % 4 === 0 ? 0.87 : (p % 2 === 0 ? 0.78 : 0.7))); }
 
-  // Akkord als Halbtonabstände zum Grundton (Skalen-Dreiklang, sonst Dur-/Quintklang)
-  function chordIntervals(ctx, off) {
-    var sc = ctx.sc, o = ((off % 12) + 12) % 12, idx = sc.indexOf(o);
-    if (ctx.power) return [o, o + 7, o + 12];
-    if (idx >= 0 && sc.length === 7) {
-      var t = [];
-      [0, 2, 4].forEach(function (k) { var j = idx + k; t.push(sc[j % 7] + 12 * Math.floor(j / 7)); });
-      return t;
-    }
-    if (idx >= 0) { // Pentatonik/Blues
-      var third = inScale(sc, o + 3) ? 3 : (inScale(sc, o + 4) ? 4 : 3);
-      return [o, o + third, o + 7];
-    }
-    if (o === 6) return [o, o + 6, o + 12]; // Tritonus-Klang
-    return [o, o + 4, o + 7];               // leiterfremd: Dur (bII, bVI ...)
+  // ---------- Akkorde ----------
+  var NUM = { I: 0, II: 2, III: 4, IV: 5, V: 7, VI: 9, VII: 11 };
+  var QUAL = { M: [0, 4, 7], m: [0, 3, 7], '5': [0, 7, 12], dim: [0, 3, 6], aug: [0, 4, 8], sus4: [0, 5, 7], sus2: [0, 2, 7],
+    '7': [0, 4, 7, 10], m7: [0, 3, 7, 10], M7: [0, 4, 7, 11], m9: [0, 3, 7, 10, 14], '9': [0, 4, 7, 10, 14], M9: [0, 4, 7, 11, 14],
+    hd: [0, 3, 6, 10], dim7: [0, 3, 6, 9], '6': [0, 4, 7, 9], m6: [0, 3, 7, 9], add9: [0, 4, 7, 14], madd9: [0, 3, 7, 14], '7sus4': [0, 5, 7, 10], mM7: [0, 3, 7, 11] };
+  var CH_CACHE = {};
+  function parseChord(tok) {
+    if (CH_CACHE[tok]) return CH_CACHE[tok];
+    var m = /^(b|#)?(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(tok) || [tok, '', 'i', ''];
+    var acc = m[1] === 'b' ? -1 : (m[1] === '#' ? 1 : 0), rn = m[2], suf = m[3], up = rn === rn.toUpperCase();
+    var q = { '': up ? 'M' : 'm', '7': up ? '7' : 'm7', maj7: up ? 'M7' : 'mM7', '9': up ? '9' : 'm9', maj9: 'M9', '5': '5', o: 'dim', o7: 'dim7',
+      'ø': 'hd', sus4: 'sus4', sus2: 'sus2', '6': up ? '6' : 'm6', add9: up ? 'add9' : 'madd9', '7sus4': '7sus4', '+': 'aug' }[suf] || (up ? 'M' : 'm');
+    var c = { root: pc(NUM[rn.toUpperCase()] + acc), q: q, iv: QUAL[q], tok: tok };
+    CH_CACHE[tok] = c;
+    return c;
   }
-  function voicePad(ctx, off) {
-    var t = chordIntervals(ctx, off), root = ctx.root;
-    var base = root + t[0];
-    while (base < 50) base += 12;
-    while (base > 61) base -= 12;
-    var shift = base - (root + t[0]);
-    var notes = t.map(function (x) { return fitR(root + x + shift, RANGE.pad); });
-    if (ctx.dens > 0.6 && (ctx.style === 'march' || ctx.style === 'ambient') && base + 12 <= 76) notes.push(base + 12);
-    var uniq = [];
-    notes.forEach(function (n) { if (uniq.indexOf(n) < 0) uniq.push(n); });
-    return uniq.sort(function (a, b) { return a - b; });
+  function chordPcs(keyRoot, ch) { return ch.iv.map(function (x) { return pc(keyRoot + ch.root + x); }); }
+  // Akkord-Skala: Skalentöne, leiterfremde Akkordtöne ersetzen ihre Halbton-Nachbarn
+  function chordScalePcs(keyRoot, scaleName, ch, blue) {
+    var sc = scaleArr(scaleName).map(function (x) { return pc(keyRoot + x); }), ct = chordPcs(keyRoot, ch);
+    var out = blue ? sc.slice() : sc.filter(function (p) {
+      return !ct.some(function (c) { return c !== p && sc.indexOf(c) < 0 && (pc(c - p) === 1 || pc(p - c) === 1); });
+    });
+    ct.forEach(function (c) { if (out.indexOf(c) < 0) out.push(c); });
+    return out;
+  }
+  // Stimmführung: n Stimmen in [lo,hi], kleinste Bewegung zur vorigen Lage
+  function voiceLead(prev, pcs, n, lo, hi, o) {
+    o = o || {};
+    var need = pcs.length > 1 ? [pcs[1]] : [];
+    var cand = notesWithPc(pcs, lo, hi), best = null, bc = 1e9, center = o.center || (lo + hi) / 2;
+    var minGap = o.minGap || 2, maxSpan = o.maxSpan || 24, minSpan = o.minSpan || 0;
+    function rec(start, acc) {
+      if (acc.length === n) {
+        var span = acc[n - 1] - acc[0];
+        if (span > maxSpan || span < minSpan) return;
+        var cov = {}; acc.forEach(function (x) { cov[pc(x)] = 1; });
+        if (need.some(function (p) { return !cov[p]; })) return;
+        if (Object.keys(cov).length < Math.min(n, pcs.length, 3)) return;
+        var c = 0;
+        if (prev && prev.length) acc.forEach(function (x, i) { c += Math.abs(x - prev[Math.min(i, prev.length - 1)]); });
+        else c = Math.abs((acc[0] + acc[n - 1]) / 2 - center) * 2;
+        if (c < bc) { bc = c; best = acc.slice(); }
+        return;
+      }
+      for (var i = start; i < cand.length; i++) {
+        if (acc.length && cand[i] - acc[acc.length - 1] < minGap) continue;
+        acc.push(cand[i]); rec(i + 1, acc); acc.pop();
+        if (best && bc === 0) return;
+      }
+    }
+    rec(0, []);
+    if (!best) best = cand.slice(0, n);
+    return best;
+  }
+  // Gitarrengriffe (E-/A-Form, Spanne <= 2 Bünde, tiefster Ton >= 40)
+  var TUNING = [40, 45, 50, 55, 59, 64];
+  var GRIP = {
+    E: { M: [0, 2, 2, 1, 0, 0], m: [0, 2, 2, 0, 0, 0], '7': [0, 2, 0, 1, 0, 0], m7: [0, 2, 0, 0, 0, 0], M7: [0, null, 1, 1, 0, null], sus4: [0, 2, 2, 2, 0, 0], '5': [0, 2, 2, null, null, null], dim: [0, 1, 2, 0, null, null] },
+    A: { M: [null, 0, 2, 2, 2, 0], m: [null, 0, 2, 2, 1, 0], '7': [null, 0, 2, 0, 2, 0], m7: [null, 0, 2, 0, 1, 0], M7: [null, 0, 2, 1, 2, 0], sus4: [null, 0, 2, 2, 3, 0], sus2: [null, 0, 2, 2, 0, 0], '5': [null, 0, 2, 2, null, null], dim: [null, 0, 1, 2, 1, null] }
+  };
+  var GRIP_Q = { M: 'M', add9: 'M', '6': 'M', aug: 'M', m: 'm', m6: 'm', madd9: 'm', mM7: 'm', '7': '7', '9': '7', '7sus4': '7', m7: 'm7', m9: 'm7', M7: 'M7', M9: 'M7', sus4: 'sus4', sus2: 'sus2', '5': '5', dim: 'dim', dim7: 'dim', hd: 'dim' };
+  function gripFor(rootPc, q, hi) {
+    var g = GRIP_Q[q] || 'M', fE = pc(rootPc - 4), fA = pc(rootPc - 9);
+    var useE = (fE <= 7 && GRIP.E[g]) || !GRIP.A[g], f = useE ? fE : fA, sh = GRIP[useE ? 'E' : 'A'][g] || GRIP.E.M;
+    var out = [];
+    sh.forEach(function (o, i) { if (o !== null && TUNING[i] + f + o <= (hi || 88)) out.push(TUNING[i] + f + o); });
+    return out;
   }
 
   // ---------- Titel ----------
-  var ADJ = ['kalt', 'rostig', 'schwer', 'grau', 'roh', 'stumm', 'heiß', 'hohl', 'starr', 'blank', 'tief', 'fern',
-    'bleich', 'eisig', 'statisch', 'magnetisch', 'neblig', 'nächtlich', 'verzinkt', 'geerdet'];
-  var NOUN = [['Reaktor', 'm'], ['Hammer', 'm'], ['Kolben', 'm'], ['Sturm', 'm'], ['Nebel', 'm'], ['Motor', 'm'],
-    ['Schacht', 'm'], ['Puls', 'm'], ['Frost', 'm'], ['Donner', 'm'], ['Kran', 'm'], ['Hochofen', 'm'],
-    ['Getriebe', 'n'], ['Signal', 'n'], ['Gewitter', 'n'], ['Ventil', 'n'], ['Gitter', 'n'], ['Werk', 'n'],
-    ['Relais', 'n'], ['Kabel', 'n'], ['Raster', 'n'], ['Echo', 'n'], ['Fräse', 'f'], ['Presse', 'f'],
-    ['Turbine', 'f'], ['Spule', 'f'], ['Schmiede', 'f'], ['Halle', 'f'], ['Welle', 'f'], ['Zange', 'f'],
-    ['Walze', 'f'], ['Kette', 'f'], ['Leitung', 'f'], ['Sirene', 'f'], ['Glut', 'f'], ['Anlage', 'f']];
-  var PREFIX = ['Eisen', 'Stahl', 'Blei', 'Kupfer', 'Chrom', 'Nebel', 'Frost', 'Funken', 'Strom', 'Rost', 'Asche', 'Schlacke'];
-  function makeTitle(r) {
-    var n = r.pick(NOUN);
-    if (r.chance(0.4)) {
-      var p = r.pick(PREFIX);
-      if (p === n[0]) p = 'Eisen';
-      return p + ' ' + n[0];
-    }
-    var a = r.pick(ADJ), end = { m: 'er', f: 'e', n: 'es' }[n[1]];
+  var T_ADJ = { ind: ['kalt', 'rostig', 'schwer', 'grau', 'roh', 'stumm', 'heiß', 'hohl', 'starr', 'eisig', 'statisch', 'magnetisch', 'neblig', 'geerdet'],
+    soft: ['blau', 'warm', 'leise', 'golden', 'wild', 'weit', 'hell', 'spät', 'still', 'frei', 'klar', 'fern', 'tief', 'sanft'] };
+  var T_NOUN = { ind: [['Reaktor', 'm'], ['Hammer', 'm'], ['Kolben', 'm'], ['Sturm', 'm'], ['Motor', 'm'], ['Schacht', 'm'], ['Puls', 'm'], ['Frost', 'm'],
+    ['Getriebe', 'n'], ['Signal', 'n'], ['Gewitter', 'n'], ['Ventil', 'n'], ['Gitter', 'n'], ['Werk', 'n'], ['Relais', 'n'], ['Kabel', 'n'],
+    ['Fräse', 'f'], ['Presse', 'f'], ['Turbine', 'f'], ['Spule', 'f'], ['Schmiede', 'f'], ['Halle', 'f'], ['Sirene', 'f'], ['Glut', 'f']],
+    soft: [['Regen', 'm'], ['Sommer', 'm'], ['Hafen', 'm'], ['Spiegel', 'm'], ['Horizont', 'm'], ['Abend', 'm'], ['Wind', 'm'], ['Weg', 'm'],
+    ['Nacht', 'f'], ['Stadt', 'f'], ['Welle', 'f'], ['Brücke', 'f'], ['Küste', 'f'], ['Straße', 'f'], ['Insel', 'f'], ['Stunde', 'f'],
+    ['Licht', 'n'], ['Echo', 'n'], ['Feuer', 'n'], ['Ufer', 'n'], ['Fenster', 'n'], ['Signal', 'n'], ['Wetter', 'n'], ['Morgen', 'm']] };
+  var T_PRE = { ind: ['Eisen', 'Stahl', 'Blei', 'Kupfer', 'Chrom', 'Funken', 'Strom', 'Rost', 'Asche', 'Schlacke'],
+    soft: ['Neon', 'Mond', 'Sonnen', 'Nebel', 'Sternen', 'Silber', 'Glas', 'Wolken', 'Salz', 'Samt'] };
+  function makeTitle(r, kind) {
+    var n = r.pick(T_NOUN[kind]);
+    if (r.chance(0.4)) { var p = r.pick(T_PRE[kind]); return p + (p === 'Neon' || p === 'Glas' ? ' ' : ' ') + n[0]; }
+    var a = r.pick(T_ADJ[kind]), end = { m: 'er', f: 'e', n: 'es' }[n[1]];
     return a.charAt(0).toUpperCase() + a.slice(1) + end + ' ' + n[0];
   }
 
-  // ---------- Motiv ----------
-  var MOTIF_W = {
-    march: [6, 1, 1, 4, 1, 1, 4, 1, 2, 1, 3, 1, 4, 1, 2, 2],
-    techno: [5, 1, 3, 2, 1, 1, 4, 2, 2, 1, 4, 1, 1, 2, 4, 1],
-    funk: [5, 1, 2, 4, 1, 2, 3, 4, 2, 1, 4, 1, 2, 3, 3, 2],
-    ambient: [6, 0, 1, 0, 2, 0, 1, 0, 4, 0, 1, 0, 2, 0, 1, 0]
+  // ---------- Bibliotheken ----------
+  // Grooves: Zeilen K S H O (Kit), P T (Perkussion); X 1, x .78, o .55, g .25 (Ghost)
+  var VCH = { X: 1, x: 0.78, o: 0.55, g: 0.25 };
+  var GR = {
+    rock: { K: 'X.......X.x.....', S: '....X.......X...', H: 'x.o.x.o.x.o.x.o.' },
+    rockCh: { K: 'X.....x.X.x.....', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    rockBr: { K: 'X.......X.......', S: '........X.......', O: 'x...x...x...x...' },
+    hard: { K: 'X.x.....X.x.x...', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    hardCh: { K: 'X.x.x.x.X.x.x.x.', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    pop: { K: 'X.......X.......', S: '....X.......X...', H: 'x.o.x.o.x.o.x.o.' },
+    popV: { K: 'X.......X.......', S: '....x.......x...', H: 'o.o.o.o.o.o.o.o.' },
+    popCh: { K: 'X.....x.X.......', S: '....X.......X..g', H: 'xoxoxoxoxoxoxoxo', O: '..............x.' },
+    punk: { K: 'X...X...X...X...', S: '..X...X...X...X.', H: 'x.x.x.x.x.x.x.x.' },
+    punkCh: { K: 'X.x.X.x.X.x.X.x.', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    thrash: { K: 'X.x.X.x.X.x.X.x.', S: '..X...X...X...X.', O: 'x.x.x.x.x.x.x.x.' },
+    dblbass: { K: 'xxxxxxxxxxxxxxxx', S: '....X.......X...', O: 'x...x...x...x...' },
+    blast: { K: 'x.x.x.x.x.x.x.x.', S: '.x.x.x.x.x.x.x.x', H: 'x.x.x.x.x.x.x.x.' },
+    doom: { K: 'X.............x.', S: '........X.......', O: 'x...x...x...x...' },
+    doomCh: { K: 'X.....x.X.....x.', S: '........X.......', O: 'x.x.x.x.x.x.x.x.' },
+    numetal: { K: 'X..x..X...X.x...', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    numetalCh: { K: 'X..x..X.X.x.x...', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    grungeV: { K: 'X.......X.......', S: '....x.......x...', H: 'o.o.o.o.o.o.o.o.' },
+    grungeCh: { K: 'X.....X.X.......', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    march: { K: 'X...X...X...X...', S: '....X..g.g..X.gx', H: 'x.x.x.x.x.x.x.x.' },
+    marchCh: { K: 'X...X...X.x.X...', S: '....X.gg....X.gx', O: 'x...x...x...x...', H: '..x...x...x...x.' },
+    four: { K: 'X...X...X...X...', S: '....x.......x...', H: '..x...x...x...x.' },
+    fourCh: { K: 'X...X...X...X...', S: '....X.......X...', H: 'gxgxgxgxgxgxgxgx', O: '..x...x...x...x.' },
+    house: { K: 'X...X...X...X...', S: '....X.......X...', O: '..x...x...x...x.', H: 'g.g.g.g.g.g.g.g.' },
+    houseV: { K: 'X...X...X...X...', O: '..x...x...x...x.', H: 'g.g.g.g.g.g.g.g.' },
+    trance: { K: 'X...X...X...X...', S: '....x.......x...', O: '..x...x...x...x.', H: 'gxgxgxgxgxgxgxgx' },
+    kickOnly: { K: 'X...X...X...X...' },
+    roll: { K: 'X...X...X...X...', S: 'x.x.x.x.x.x.x.x.', H: '..x...x...x...x.' },
+    dnb: { K: 'X.........X.....X.x.......X.....', S: '....X..g.g..X.......X..g....X..g', H: 'x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.' },
+    dnbCh: { K: 'X.........X.....X.x.......X.....', S: '....X..g.g..X.......X..g....X..g', H: 'xgxgxgxgxgxgxgxgxgxgxgxgxgxgxgxg', O: '..............x...............x.' },
+    brk: { K: 'X.....X...X.....', S: '....X..g.g..X..g', H: 'x.x.x.x.x.x.x.x.' },
+    brkCh: { K: 'X.....X...X..x..', S: '....X..g.g..X..g', H: 'x.x.x.x.x.x.x.x.', O: '......x.......x.' },
+    dub: { K: 'X...............X.........x.....', S: '........X...............X.......', H: 'x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.' },
+    dubCh: { K: 'X.........x.....X.....x...x.....', S: '........X...............X.......', H: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' },
+    boom: { K: 'X......X..X.....', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    boomCh: { K: 'X......X..X..x..', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.', O: '..............o.' },
+    trap: { K: 'X.......X.x.....', S: '........X.......', H: 'x.x.x.x.x.x.x.x.' },
+    trapCh: { K: 'X..x....X.x...x.', S: '........X.......', H: 'xxxxxxxxxxxxxxxx' },
+    funk: { K: 'X.....x...x.....', S: '....X..g.g.gX..g', H: 'x.o.x.o.x.o.x.o.' },
+    funkCh: { K: 'X.....x...x..x..', S: '....X..g.g.gX..g', H: 'x.o.x.o.x.o.x.o.', O: '..............x.' },
+    disco: { K: 'X...X...X...X...', S: '....X.......X...', O: '..x...x...x...x.', H: 'x.x.x.x.x.x.x.x.' },
+    reggae: { K: '........X.......', S: '........X.......', H: 'x.x.x.x.x.x.x.x.' },
+    steppers: { K: 'X...X...X...X...', S: '........X.......', H: 'x.x.x.x.x.x.x.x.' },
+    latin: { K: 'X..x....X..x....', S: '....x..x.x..x...', H: 'xoxoxoxoxoxoxoxo' },
+    latinCh: { K: 'X..x..x.X..x..x.', S: '....x..x.x..x...', O: 'x.x.x.x.x.x.x.x.' },
+    shuffle: { K: 'X.......X.......', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    shuffleCh: { K: 'X.....x.X.......', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    swing: { K: 'o...o...o...o...', S: '.......g......g.', H: '....x.......x...', O: 'X...x.x.X...x.x.' },
+    swingCh: { K: 'o...o...o...o...', S: '..g....g..g...g.', H: '....x.......x...', O: 'X...x.x.X...x.x.' },
+    lofi: { K: 'X......x..X.....', S: '....X.......X...', H: 'x.o.x.o.x.o.x.o.' },
+    chill: { K: 'X.......X.x.....', S: '....x.......x...', H: 'x.o.x.o.x.o.x.o.' },
+    ballad: { K: 'X.......X.......', S: '....x.......x...', H: 'o.o.o.o.o.o.o.o.' },
+    balladCh: { K: 'X.....x.X.......', S: '....X.......X...', O: 'x.x.x.x.x.x.x.x.' },
+    folk: { K: 'X.......X.......', S: '....o.......o...', H: 'o.oo.oo.o.oo.oo.' },
+    synthwave: { K: 'X.......X.......', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    synthwaveCh: { K: 'X...X...X...X...', S: '....X.......X...', H: 'xgxgxgxgxgxgxgxg' },
+    synthpop: { K: 'X...X...X...X...', S: '....X.......X...', H: 'x.x.x.x.x.x.x.x.' },
+    trailer: { K: 'X.......X.......' },
+    trailerCh: { K: 'X...X...X...X...', S: '....X.......X...', O: 'x.......x.......' },
+    ambient: { K: 'X...............', H: '........o.......' },
+    hats: { H: 'x.x.x.x.x.x.x.x.' },
+    none: {}
   };
-  function makeMotif(r, style, intensity) {
-    var w = MOTIF_W[style] || MOTIF_W.march;
-    var n = style === 'ambient' ? r.int(2, 4) : r.int(3, 5) + (intensity > 0.65 ? 1 : 0) + (r.chance(0.3) ? 1 : 0);
-    var on = [0], guard = 0;
-    while (on.length < n && guard++ < 200) {
-      var tot = 0, i, x;
-      for (i = 0; i < 16; i++) if (on.indexOf(i) < 0) tot += w[i];
-      x = r() * tot;
-      for (i = 0; i < 16; i++) {
-        if (on.indexOf(i) >= 0) continue;
-        x -= w[i];
-        if (x <= 0) { on.push(i); break; }
-      }
-    }
-    on.sort(function (a, b) { return a - b; });
-    var len = [], deg = [], v = [];
-    var d = r.pick([0, 0, 2, 4]);
-    for (var k = 0; k < on.length; k++) {
-      var gap = (k + 1 < on.length ? on[k + 1] : 16) - on[k];
-      var l = style === 'ambient' ? gap : Math.min(4, (r.chance(0.3) && gap > 1) ? gap - 1 : gap);
-      len.push(Math.max(1, l));
-      if (k > 0) d = clamp(d + r.pick([-2, -1, -1, 1, 1, 2, 2, 3, -3, 4]), -3, 8);
-      deg.push(d);
-      v.push(on[k] % 4 === 0 ? 1 : 0.8 + jit(r, 0.06));
-    }
-    return { on: on, len: len, deg: deg, vel: v };
-  }
-  function copyM(m) { return { on: m.on.slice(), len: m.len.slice(), deg: m.deg.slice(), vel: m.vel.slice() }; }
-  function withEnd(m, endDeg) {
-    var c = copyM(m), n = c.deg.length;
-    c.deg[n - 1] = endDeg;
-    if (n > 2 && Math.abs(c.deg[n - 2] - endDeg) > 3) c.deg[n - 2] = endDeg + (c.deg[n - 2] > endDeg ? 2 : -1);
-    return c;
-  }
-  // Verkürzung: erste Hälfte, dann eine Stufe höher sequenziert
-  function trunc(m, step2) {
-    var c = { on: [], len: [], deg: [], vel: [] }, i;
-    for (i = 0; i < m.on.length; i++) if (m.on[i] < 8) { c.on.push(m.on[i]); c.len.push(Math.min(m.len[i], 8 - m.on[i])); c.deg.push(m.deg[i]); c.vel.push(m.vel[i]); }
-    if (!c.on.length) { c.on.push(0); c.len.push(4); c.deg.push(m.deg[0]); c.vel.push(1); }
-    var k = c.on.length;
-    for (i = 0; i < k; i++) { c.on.push(c.on[i] + 8); c.len.push(c.len[i]); c.deg.push(c.deg[i] + (step2 || 1)); c.vel.push(c.vel[i] * 0.92); }
-    return c;
-  }
-  function motifBar(m, bar, shift, vmul) {
-    var out = [];
-    for (var i = 0; i < m.on.length; i++) out.push({ step: bar * 16 + m.on[i], len: m.len[i], deg: m.deg[i] + shift, v: m.vel[i] * (vmul || 1) });
-    return out;
-  }
-  function augment(m, shift, vmul) {
-    var out = [];
-    for (var i = 0; i < m.on.length; i++) out.push({ step: m.on[i] * 2, len: m.len[i] * 2, deg: m.deg[i] + shift, v: m.vel[i] * (vmul || 1) });
-    return out;
-  }
+  var PERC = {
+    shaker: { P: 'xoxoxoxoxoxoxoxo' }, tamb: { P: '....x.......x...' }, cowbell: { P: 'x.x.x.x.x.x.x.x.' },
+    clave: { P: 'X.....X.....X.......X...X.......' }, conga: { P: '..x.x...x.x.x.x.', T: '......X.......X.' },
+    metal: { P: '..x...x...x...xx' }, taiko: { T: 'X..x..X.X..x..x.' }, taikoCh: { T: 'X.xxX.x.X.xxX.xx' }, rim: { P: '..x...x...x...x.' },
+    wood: { P: 'x..x..x...x..x..' }, sparse: { P: '......x.........', T: '..............o.' }
+  };
+  // Bassfiguren: R Grundton, 5 Quinte, 3 Terz, 7 Septime, 6 Sexte, 8 Oktave, L Oktave tiefer, A Annäherung, N nächster Grundton,
+  // F nächste Quinte, W Walking, g Ghost, - halten, . Pause
+  var BASS = {
+    root8: 'R-R-R-R-R-R-R-R-', root16: 'RRRRRRRRRRRRRRRR', rock: 'R-----R-R---5-A-', pop: 'R-------R---5-A-', pop2: 'R-----R-R-------',
+    ballad: 'R-------5-------', whole: 'R---------------', half: 'R-------R-------', octave: 'R-8-R-8-R-8-R-8-', walk: 'W---W---W---W---',
+    boogie: 'R-3-5-6-7-6-5-3-', tumbao: '------F-----N---', reggae: '..R-..5.R---.3..', steppers: 'R-R-R-R-R-R-R-R-', house: '..R...R...R...R.',
+    trance: '.RRR.RRR.RRR.RRR', ebm: '.RR8.RR8.RR8.RR8', funk: 'R-g8-gR-5-Rg-8-A', funk2: 'R-gR--8-.-R-5-g-', boombap: 'R------R--R--5--',
+    trap808: 'R-------R-R-----', dnb: 'R---------R-----', wobble: 'R-R-R-R-R---R-R-', numetal: 'R..LR..L.LR.LL..', doom: 'R---------------',
+    march: 'R-R-R-R-R-R-R-RA', samba: 'R--5R--5R--5R--5', chill: 'R-----R---5-----', lofi: 'R-------..R-5---', gallop: 'R-RRR-RRR-RRR-RR',
+    synthwave: 'R-8-R-8-R-8-R-8-', ost8: 'R-R-R-R-R-R-R-R-'
+  };
+  // Comping-Rhythmen: X Akzent, x Anschlag, u Aufschlag, m gedämpft, - halten, . Pause
+  var COMP = {
+    hold: 'X---------------', half: 'X-------X-------', quarters: 'X---x---x---x---', power8: 'X-x-x-x-X-x-x-x-', rockVerse: 'm-m-m-m-m-m-m-m-',
+    rockChorus: 'X-----x-X-------', chug: 'X.mmXmmmX.mmXmXm', chugV: 'm.m.m.m.X.m.m.m.', gallop: 'X-mmX-mmX-mmX-mm', doom: 'X---------------',
+    doom2: 'X-------X-----x-', punk: 'X-x-x-x-x-x-x-x-', numetal: 'X..mX..m.mX.mm..', numetalV: 'm..m...m.m..m...', strum: 'X-x-u-xuX-x-u-xu',
+    strumSlow: 'X-----x-X---u-x-', strum8: 'X-u-x-u-X-u-x-u-', funk: '.xm.Xm.mmxm.Xm.m', funk2: 'x..x..x...x.x...', disco: 'mxmxmxmxmxmxmxmx',
+    skank: '....x.......x...', skank2: '..x...x...x...x.', stab: 'x..x..x...x..x..', stabOff: '..x...x...x...x.', houseStab: '...x..x....x..x.',
+    jazz: '......x.....X...', jazz2: 'X.....x...x.....', lofi: 'X-----x---------', ost16: 'xxxxxxxxxxxxxxxx', ost8: 'x-x-x-x-x-x-x-x-',
+    bubble: '.x.x.x.x.x.x.x.x', brassFunk: '......x.....X.x.', brassLatin: '..x..x....x..x..', brassDisco: 'X.......x.x.....',
+    fanfare: 'X-----x-X-------', blues: 'X-x-X-x-X-x-X-x-'
+  };
+  var PROGS = {
+    minA: ['i', 'bVI', 'bIII', 'bVII'], minB: ['i', 'bVII', 'bVI', 'bVII'], minC: ['i', 'iv', 'bVI', 'v'], minD: ['i', 'bVI', 'iv', 'V'],
+    minE: ['iv', 'bVI', 'i', 'bVII'], minF: ['bVI', 'bVII', 'i', 'i'], minG: ['i', 'bIII', 'bVII', 'iv'], and: ['i', 'bVII', 'bVI', 'V'],
+    preMin: ['iv', 'bVI', 'bVII', 'bVII'], preMin2: ['bVI', 'bVII', 'bVI', 'V'], chMin: ['i|bVII', 'bVI|bVII', 'i|bVII', 'bVI|V'],
+    phr: ['i', 'bII', 'i', 'bII'], phr2: ['i', 'bII', 'bVII', 'i'], metal1: ['i', 'bVI', 'bVII', 'i'], march1: ['i', 'i', 'bVI', 'bVII'],
+    thrash: ['i', 'i', 'bII', 'bVII'], doom: ['i', 'i', 'bVI', 'bVI'], doom2: ['i', 'i', 'bII', 'bII'], numetal: ['i', 'i', 'bII', 'bVI'],
+    dub: ['i', 'i', 'bVI', 'bVII'], trap: ['i', 'bVI', 'i', 'bVII'], trap2: ['i', 'iv', 'bVI', 'V'], techno: ['i', 'i', 'i', 'bVI'], techno2: ['i', 'i', 'bVII', 'bVI'],
+    pop1: ['I', 'V', 'vi', 'IV'], pop2: ['vi', 'IV', 'I', 'V'], pop3: ['I', 'vi', 'IV', 'V'], pop4: ['IV', 'I', 'V', 'vi'], rock1: ['I', 'bVII', 'IV', 'I'],
+    rock2: ['I', 'IV', 'V', 'IV'], mix: ['I', 'bVII', 'IV', 'IV'], preMaj: ['IV', 'V', 'vi', 'V'], preMaj2: ['ii', 'IV', 'V', 'V'],
+    bridgeMaj: ['vi', 'iii', 'IV', 'V'], bridgeMaj2: ['IV', 'iii', 'ii', 'V'], chMaj: ['I|V', 'vi|IV', 'I|V', 'IV'],
+    jazzA: ['ii7', 'V7', 'Imaj7', 'vi7'], jazzA2: ['Imaj7', 'vi7', 'ii7', 'V7'], jazzB: ['iii7', 'VI7', 'ii7', 'V7'], jazzB2: ['IVmaj7', 'iv7', 'iii7', 'VI7'],
+    jazzMinA: ['iiø', 'V7', 'i7', 'i7'], jazzMinA2: ['i7', 'iv7', 'iiø', 'V7'], jazzMinB: ['iv7', 'bVII7', 'bIIImaj7', 'V7'],
+    blues: ['I7', 'IV7', 'I7', 'I7', 'IV7', 'IV7', 'I7', 'I7', 'V7', 'IV7', 'I7', 'V7'], blues2: ['I7', 'I7', 'I7', 'I7', 'IV7', 'IV7', 'I7', 'I7', 'V7', 'IV7', 'I7', 'V7'],
+    bluesMin: ['i7', 'iv7', 'i7', 'i7', 'iv7', 'iv7', 'i7', 'i7', 'bVI7', 'V7', 'i7', 'V7'],
+    funk1: ['i7', 'i7', 'IV7', 'IV7'], funk2: ['i9', 'i9', 'bVII9', 'bVII9'], funk3: ['i7', 'iv7', 'i7', 'v7'], funkMaj: ['I7', 'I7', 'IV7', 'IV7'], funkPre: ['bVI7', 'bVII7', 'bVI7', 'V7'],
+    disco1: ['i7', 'iv7', 'bVII7', 'bIIImaj7'], disco2: ['Imaj7', 'iii7', 'vi7', 'ii7|V7'], disco3: ['ii7', 'V7', 'Imaj7', 'Imaj7'],
+    reggae1: ['I', 'IV', 'I', 'V'], reggae2: ['i', 'iv', 'i', 'bVII'], reggae3: ['I', 'V', 'vi', 'IV'], reggae4: ['i', 'bVII', 'bVI', 'bVII'],
+    latin1: ['i', 'iv', 'V7', 'i'], latin2: ['ii7', 'V7', 'Imaj7', 'Imaj7'], latinMin: ['iiø', 'V7', 'i', 'i'],
+    house1: ['i7', 'bVImaj7', 'bIIImaj7', 'bVII'], houseMaj: ['vi7', 'IVmaj7', 'Imaj7', 'V'], houseMaj2: ['IVmaj7', 'iii7', 'ii7', 'Imaj7'],
+    trance1: ['i', 'bVI', 'bIII', 'bVII'], trance2: ['bVI', 'bVII', 'i', 'i'], trance3: ['i', 'bVII', 'bVI', 'bVII'],
+    sw1: ['i', 'bVI', 'bIII', 'bVII'], sw2: ['i', 'bVII', 'bVI', 'v'], sw3: ['bVI', 'bVII', 'i', 'v'],
+    lofi1: ['ii9', 'V9', 'Imaj9', 'vi9'], lofi2: ['Imaj7', 'IVmaj7', 'iii7', 'vi7'], lofiMin: ['i9', 'iv9', 'bVIImaj7', 'bIIImaj7'], lofiMin2: ['i7', 'bVImaj7', 'iv7', 'V7'],
+    chill1: ['Imaj7', 'IVmaj7', 'Imaj7', 'IVmaj7'], chill2: ['i7', 'iv7', 'i7', 'bVIImaj7'], chill3: ['vi7', 'IVmaj7', 'Imaj7', 'V'],
+    trailer1: ['i', 'bVI', 'bIII', 'bVII'], trailer2: ['i', 'bVI', 'iv', 'V'], trailer3: ['i', 'bII', 'bVI', 'V'],
+    ballad1: ['I', 'V', 'vi', 'iii', 'IV', 'I', 'ii', 'V'], ballad2: ['I', 'vi', 'IV', 'V'], ballad3: ['vi', 'IV', 'I', 'V'], ballad4: ['IV', 'V', 'iii', 'vi'],
+    balladMin: ['i', 'bVI', 'bIII', 'bVII'], balladMin2: ['i', 'iv', 'bVII', 'bIII'],
+    folk1: ['I', 'IV', 'I', 'V'], folk2: ['I', 'V', 'vi', 'IV'], folk3: ['IV', 'I', 'V', 'I'], folkMin: ['i', 'bVII', 'bVI', 'bVII'], folkMin2: ['i', 'bIII', 'bVII', 'iv'],
+    hard1: ['I', 'bVII', 'IV', 'I'], hard2: ['I', 'bIII', 'IV', 'I'], hardMin: ['i', 'bVII', 'bVI', 'bVII'],
+    punk1: ['I', 'IV', 'V', 'IV'], punk2: ['I', 'V', 'vi', 'IV'], punk3: ['I', 'IV', 'I', 'V'], grunge1: ['i', 'bIII', 'IV', 'bVI'], grunge2: ['i', 'bVI', 'bVII', 'i'],
+    amb1: ['i', 'i', 'bVI', 'bVI'], amb2: ['i', 'i', 'bII', 'bII'], amb3: ['i', 'bVII', 'i', 'bVI'], amb4: ['bVI', 'bVI', 'i', 'i'],
+    bigbeat: ['i7', 'i7', 'IV7', 'IV7'], boom1: ['i7', 'iv7', 'i7', 'v7'], boom2: ['ii7', 'V7', 'i7', 'i7'], boomMaj: ['Imaj7', 'vi7', 'ii7', 'V7']
+  };
 
-  // ---------- Kontext pro Pattern ----------
-  function songHarmony(key, cfg, darkness, sc) {
-    var r = IG.rng(key + '|harm');
-    var A = (r() < darkness * 0.8 ? r.pick(cfg.progDark) : r.pick(cfg.prog)).slice();
-    var pool = cfg.prog.concat(darkness > 0.45 ? cfg.progDark : []);
-    var B = r.pick(pool).slice(), g = 0;
-    while (B.join() === A.join() && g++ < 10) B = r.pick(pool).slice();
-    if (B[0] === 0 && r.chance(0.5)) B = [B[2], B[2], B[0], B[3]]; // B beginnt auf anderer Stufe
-    var others = A.concat(B).filter(function (x) { return x !== 0; });
-    var x = others.length ? r.pick(others) : 8;
-    var shiftPool = [2, 3, -2, 4];
-    return {
-      INTRO: r.chance(0.5) ? [0, 0, 0, 0] : [0, 0, x, x],
-      A: A, B: B,
-      PEAK: r.chance(0.7) ? A.slice() : B.slice(),
-      BREAK: [x, x, 0, 0],
-      OUTRO: r.chance(0.5) ? [0, 0, 0, 0] : [x, x, 0, 0],
-      leadShift: sc.length === 7 ? r.pick(shiftPool) : r.pick([1, 2, -1]),
-      feel: r.int(0, 2)
-    };
-  }
-  function chordAt(ctx, s) { return ctx.chords[(s >> 3) & 3]; }
-  function motifOnsetSet(ctx) {
-    var a = []; for (var s = 0; s < STEPS; s++) a.push(ctx.motif.on.indexOf(s % 16) >= 0); return a;
-  }
-
-  // Gemeinsames Rhythmus-/Tonhöhen-Gerüst für Bass + Riff (Verzahnung)
-  function makeLine(ctx, r) {
-    var line = [], s, i, bar, acc = motifOnsetSet(ctx), dens = ctx.dens, d = ctx.darkness;
-    for (s = 0; s < STEPS; s++) line.push({ on: false, acc: false, off: bassOff(chordAt(ctx, s)), oct: false, pop: false });
-    if (ctx.style === 'march') {
-      for (s = 0; s < STEPS; s++) { line[s].on = true; line[s].acc = acc[s]; }
-      for (bar = 0; bar < 2; bar++) {
-        var nRest = Math.round((1 - dens) * 3) + (r.chance(0.4) ? 1 : 0);
-        for (i = 0; i < nRest; i++) {
-          var p = bar * 16 + r.int(1, 15);
-          if (!line[p].acc) line[p].on = false;
-        }
-        if (r.chance(0.3 + 0.6 * d)) { // chromatischer/phrygischer Nachbar am Taktende
-          var q = bar * 16 + r.pick([13, 14, 15]);
-          line[q].on = true; line[q].acc = true;
-          line[q].off = line[q].off + (d > 0.5 ? r.pick([1, 1, 6]) : r.pick([1, -2, 3]));
-        }
-      }
-    } else if (ctx.style === 'techno') {
-      var octPos = r.pick([[2], [3], [1, 3], [2, 3], [3]]);
-      for (s = 0; s < STEPS; s++) {
-        i = s % 4;
-        line[s].on = i !== 0 || dens > 0.85;
-        line[s].oct = octPos.indexOf(i) >= 0;
-        line[s].acc = acc[s];
-      }
-      if (d > 0.5 && r.chance(d)) { line[30].off += 1; line[31].off += 1; }
-    } else if (ctx.style === 'funk') {
-      var T = [[0, 3, 6, 7, 10, 12, 14], [0, 2, 5, 8, 10, 11, 14], [0, 3, 5, 8, 11, 13, 14], [0, 6, 7, 10, 12, 15], [0, 3, 7, 10, 13]];
-      var tpl = r.pick(T);
-      var ivs = [7, -2, 3, 5, 10].filter(function (x) { return inScale(ctx.sc, x); });
-      if (inScale(ctx.sc, 6)) ivs.push(6);
-      if (!ivs.length) ivs = [7];
-      for (bar = 0; bar < 2; bar++) {
-        var t = tpl.slice();
-        if (bar === 1) {
-          if (r.chance(0.5)) t.splice(r.int(1, t.length - 1), 1);
-          if (r.chance(0.5) && t.indexOf(15) < 0) t.push(15);
-        }
-        var pops = 0;
-        t.forEach(function (o) {
-          var c = line[bar * 16 + o];
-          c.on = true; c.acc = o === 0 || acc[bar * 16 + o];
-          if (o !== 0 && o % 2 === 0 && pops < 2 && r.chance(0.45)) { c.pop = true; pops++; }
-          else if (o !== 0 && r.chance(0.55)) c.off = c.off + r.pick(ivs);
-        });
-      }
-    } else { // ambient: Liegetöne bei Akkordwechsel
-      for (s = 0; s < STEPS; s += 8) if (s === 0 || chordAt(ctx, s) !== chordAt(ctx, s - 8)) { line[s].on = true; line[s].acc = true; }
-    }
-    return line;
-  }
-
-  // ---------- Spuren ----------
-  function buildBass(ctx, r) {
-    var out = [], line = ctx.line, root = ctx.root, s, c, dens = ctx.dens, role = ctx.role;
-    if (role === 'BREAK' || (ctx.style === 'ambient')) {
-      for (s = 0; s < STEPS; s++) {
-        c = line[s];
-        var isStart = ctx.style === 'ambient' ? c.on : (s % 16 === 0);
-        if (!isStart) continue;
-        var n = fitR(root + bassOff(chordAt(ctx, s)), ctx.style === 'ambient' ? [28, 45] : RANGE.bass);
-        out.push(ev(s, 8, n, 0.7 + jit(r, 0.05)));
-        if (ctx.style === 'ambient' && role === 'PEAK' && r.chance(0.5)) out.push(ev(s + 4, 4, n, 0.5));
-      }
-      return setLens(out, 32);
-    }
-    for (s = 0; s < STEPS; s++) {
-      c = line[s];
-      if (!c.on) continue;
-      var note = fitR(root + c.off, RANGE.bass), v, play = false;
-      if (ctx.style === 'march') {
-        play = c.acc || (s % 2 === 0 && (dens > 0.3 || s % 4 === 0)) || (dens > 0.8 && r.chance(0.3));
-        if (role === 'INTRO' || role === 'OUTRO') play = s % 4 === 0 || c.acc;
-        v = c.acc ? 0.95 : (s % 4 === 0 ? 0.8 : 0.66);
-        if (!c.acc && r.chance(0.08) && note - 12 >= RANGE.bass[0]) note -= 12;
-      } else if (ctx.style === 'techno') {
-        play = dens >= 0.3 || s % 4 === 2;
-        if (c.oct) note = fitR(note + 12, RANGE.bass);
-        v = (c.oct ? 0.88 : 0.7) + (c.acc ? 0.1 : 0);
-      } else { // funk
-        play = true;
-        if (c.pop) note = fitR(fit(root + c.off, 28, 43) + 12, RANGE.bass);
-        v = c.pop ? 1 : (c.acc ? 0.95 : 0.72);
-      }
-      if (!play) continue;
-      out.push(ev(s, 1, note, v + jit(r, 0.04)));
-    }
-    var maxLen = ctx.style === 'techno' ? 1 : 2;
-    setLens(out, maxLen);
-    if (ctx.style === 'funk') {
-      out.forEach(function (e) { if (r.chance(0.35)) e.len = 1; });
-      if (dens > 0.55) { // Ghost-/Dead-Notes in Lücken
-        for (s = 1; s < STEPS; s += 2) {
-          if (!line[s].on && !line[s - 1].on && r.chance((dens - 0.4) * 0.5)) out.push(ev(s, 1, fitR(root + bassOff(chordAt(ctx, s)), RANGE.bass), 0.28));
-        }
-      }
-    }
-    return out.sort(function (a, b) { return a.step - b.step; });
-  }
-
-  function stabChord(ctx, s) {
-    var t = chordIntervals(ctx, chordAt(ctx, s));
-    return t.map(function (x) { return fit(ctx.root + x, 52, 67); });
-  }
-
-  function buildRiff(ctx, r) {
-    var out = [], line = ctx.line, root = ctx.root, dens = ctx.dens, role = ctx.role, s, c, n;
-    var acc = motifOnsetSet(ctx);
-    if (ctx.style === 'march') {
-      var sparse = role === 'INTRO' || role === 'OUTRO' || role === 'BREAK';
-      var skip = -1;
-      for (s = 0; s < STEPS; s++) {
-        c = line[s];
-        if (!c.on || s === skip) continue;
-        n = fit(root + c.off + 12, 40, 55);
-        if (c.acc) {
-          var l = sparse ? 4 : (r.chance(0.5) ? 2 : 3);
-          [n, n + 7, n + 12].forEach(function (x) { out.push(ev(s, l, x, 0.95 + jit(r, 0.04))); });
-          if (r.chance(0.6)) skip = s + 1;
-        } else if (!sparse) {
-          if (dens < 0.35 && s % 2 === 1) continue;
-          if (r.chance(0.06 * (1 - dens))) continue;
-          out.push(ev(s, 1, n, 0.55 + (s % 4 === 0 ? 0.15 : 0) + jit(r, 0.06)));
-        }
-      }
-    } else if (ctx.style === 'techno') {
-      var count = [0, 0];
-      for (s = 0; s < STEPS; s++) {
-        var bar = s >> 4, extra = (s % 16 === 14) && dens > 0.6 && r.chance(0.5);
-        if (!acc[s] && !extra) continue;
-        if (dens < 0.3 && count[bar] >= 1) continue;
-        count[bar]++;
-        var l2 = role === 'BREAK' ? 3 : (r.chance(0.3) ? 2 : 1);
-        var v = role === 'BREAK' ? 0.55 : (s % 4 === 0 ? 0.9 : 0.8);
-        stabChord(ctx, s).forEach(function (x) { out.push(ev(s, l2, x, v + jit(r, 0.05))); });
-      }
-    } else if (ctx.style === 'funk') {
-      var prob = 0.25 + dens * 0.45;
-      for (s = 0; s < STEPS; s++) {
-        var i = s % 4;
-        var cand = !line[s].on && (i === 1 || i === 2 || i === 3);
-        if (!cand || !r.chance(prob * (i === 2 ? 1.2 : 0.8))) continue;
-        var t = chordIntervals(ctx, chordAt(ctx, s));
-        var dy = r.chance(0.6) ? [t[1], t[2]] : [t[0] + 12, t[1] + 12];
-        var vv = i === 2 ? 0.82 : 0.45;
-        dy.forEach(function (x) { out.push(ev(s, 1, fit(root + x, 52, 67), vv + jit(r, 0.06))); });
-      }
-      // Verzahnung: Clav verdoppelt Bass-Akzent auf der Eins oktaviert
-      if (role !== 'BREAK') out.push(ev(0, 1, fit(root + line[0].off + 12, 40, 55), 0.7));
-    } else { // ambient: Drone
-      var dn = fit(root + 12, 40, 55);
-      out.push(ev(0, 32, dn, 0.6));
-      if (ctx.darkness > 0.7 && r.chance(0.6)) out.push(ev(r.pick([0, 8, 16]), 16, fitR(dn + 1, RANGE.riff), 0.3));
-      else if (r.chance(0.7)) out.push(ev(0, 32, fitR(dn + 7, RANGE.riff), 0.38));
-    }
-    return out.sort(function (a, b) { return a.step - b.step; });
-  }
-
-  function leadPhrase(ctx, m, r) {
-    var ph, role = ctx.role, q = ctx.qDeg, n = ctx.sc.length;
-    if (role === 'A') {
-      ph = motifBar(withEnd(m, q), 0, 0);
-      ph = ph.concat(r.chance(0.25) ? motifBar(m, 1, r.pick([1, 2, -1])) : motifBar(withEnd(m, 0), 1, 0));
-    } else if (role === 'B') {
-      var t = ctx.harm.leadShift;
-      ph = motifBar(m, 0, t).concat(motifBar(withEnd(trunc(m, r.pick([1, 2])), -t), 1, t));
-    } else if (role === 'PEAK') {
-      var maxD = Math.max.apply(null, m.deg);
-      var sh = degreeMidi(ctx.leadBase, ctx.sc, maxD + n) <= RANGE.lead[1] ? n : 2;
-      ph = motifBar(withEnd(m, q), 0, sh).concat(motifBar(withEnd(m, 0), 1, sh));
-      if (ctx.dens > 0.7) { // Durchgangsnoten
-        var add = [];
-        for (var i = 0; i + 1 < ph.length; i++) {
-          var gap = ph[i + 1].step - ph[i].step;
-          if (gap >= 3 && r.chance(0.6)) {
-            ph[i].len = Math.min(ph[i].len, Math.floor(gap / 2));
-            add.push({ step: ph[i].step + Math.floor(gap / 2), len: Math.ceil(gap / 2), deg: Math.round((ph[i].deg + ph[i + 1].deg) / 2) + (r.chance(0.5) ? 1 : 0), v: 0.7 });
-          }
-        }
-        ph = ph.concat(add);
-      }
-    } else if (role === 'BREAK') {
-      ph = augment(withEnd(m, q), 0, 0.75);
-    } else if (role === 'INTRO') {
-      ph = augment(trunc(m, 1), 0, 0.6);
-    } else { // OUTRO
-      ph = augment(withEnd(m, 0), 0, 0.65);
-      if (ph.length) { var last = ph[ph.length - 1]; last.len = STEPS - last.step; }
-    }
-    return ph.filter(function (e) { return e.step >= 0 && e.step < STEPS; });
-  }
-
-  function buildLead(ctx, r) {
-    var out = [], sc = ctx.sc, base = ctx.leadBase, role = ctx.role, inst = ctx.inst.lead;
-    function midi(deg) { return fitR(degreeMidi(base, sc, deg), RANGE.lead); }
-    if (ctx.style === 'techno' && role !== 'BREAK' && role !== 'OUTRO') {
-      // Arpeggio über Akkordtöne; Reihenfolge aus Motivkontur, Akzente auf Motiv-Onsets
-      var m = ctx.motif, shapes = [[0, 1, 2, 3], [0, 2, 1, 3], [3, 2, 1, 0], [0, 1, 2, 1], [0, 2, 3, 1], [1, 0, 2, 3]];
-      var sum = 0; for (var k = 1; k < m.deg.length; k++) sum += (m.deg[k] - m.deg[k - 1] + 20);
-      var shape = shapes[(sum + (role === 'B' ? 2 : 0) + r.int(0, 1)) % shapes.length];
-      var rate = ctx.dens > 0.55 ? 1 : 2, acc = motifOnsetSet(ctx), idx = 0;
-      var from = role === 'INTRO' ? 16 : 0;
-      for (var s = from; s < STEPS; s += rate) {
-        var t = chordIntervals(ctx, chordAt(ctx, s)), tones = [t[0], t[1], t[2], t[0] + 12];
-        var lb = fit(ctx.root + t[0], 60, 71) - t[0];
-        var note = fitR(lb + tones[shape[idx++ % 4]] + (role === 'PEAK' && s >= 16 ? 12 : 0), RANGE.lead);
-        if (!acc[s] && r.chance(0.15 * (1 - ctx.dens))) continue;
-        out.push(ev(s, rate, note, (acc[s] ? 0.92 : 0.55) + jit(r, 0.05)));
-      }
-      return out;
-    }
-    var ph = leadPhrase(ctx, ctx.motif, r);
-    if (ctx.style === 'funk' || inst === 'orchhit') {
-      // Stabs: nur betonte Motivnoten, kurz
-      var perBar = [0, 0];
-      ph.forEach(function (e) {
-        var bar = e.step >> 4;
-        if (perBar[bar] >= 3) return;
-        if (e.step % 4 !== 0 && e.step % 16 !== 0 && !r.chance(0.35)) return;
-        perBar[bar]++;
-        out.push(ev(e.step, role === 'BREAK' || role === 'OUTRO' ? 4 : 2, midi(e.deg), Math.max(0.75, e.v)));
-      });
-      return out;
-    }
-    ph.forEach(function (e) {
-      var len = ctx.style === 'ambient' ? Math.max(e.len, 4) : e.len;
-      out.push(ev(e.step, len, midi(e.deg), e.v * (0.85 + 0.15 * ctx.dens) + jit(r, 0.04)));
-    });
-    return out.sort(function (a, b) { return a.step - b.step; });
-  }
-
-  function buildPad(ctx, r) {
-    var out = [], ch = ctx.chords, i = 0;
-    var v = (ctx.style === 'ambient' ? 0.62 : 0.48) + 0.2 * ctx.dens;
-    while (i < 4) {
-      var j = i;
-      while (j + 1 < 4 && ch[j + 1] === ch[i]) j++;
-      var start = i * 8, len = (j - i + 1) * 8, vv = v + jit(r, 0.05);
-      voicePad(ctx, ch[i]).forEach(function (n) { out.push(ev(start, len, n, vv)); });
-      i = j + 1;
-    }
-    return out;
-  }
-
-  function buildVox(ctx, r) {
-    var role = ctx.role;
-    if (ctx.style === 'ambient' || role === 'INTRO' || role === 'BREAK' || role === 'OUTRO') return [];
-    if (ctx.style === 'march') {
-      var o = [ev(0, 8, r.int(0, 5), 0.95)];
-      if (r.chance(0.4)) o.push(ev(16, 6, r.int(0, 5), 0.85));
-      return o;
-    }
-    if (ctx.style === 'techno') return [ev(r.pick([0, 16]), 6, r.int(0, 5), 0.85)];
-    return [ev(r.pick([0, 12]), 4, r.int(0, 5), 0.9)];
-  }
-
-  // ---------- Drums ----------
-  function drumsMarch(ctx, r, d) {
-    var dens = ctx.dens, role = ctx.role;
-    for (var s = 0; s < STEPS; s++) {
-      var i = s % 16;
-      if (i % 4 === 0) hit(d.kick, s, i === 0 ? 1 : 0.88);
-      if (ctx.feel >= 1 && (i === 10 || (i === 3 && ctx.feel === 2))) hit(d.kick, s, 0.75);
-      if (role !== 'INTRO' || dens > 0.3) {
-        if (i === 4 || i === 12) hit(d.snare, s, s === 28 ? 1 : 0.92);
-        if ((i % 2 === 1 || i === 2) && r.chance(dens * 0.35)) hit(d.snare, s, 0.2 + r() * 0.2);
-        if (ctx.feel !== 0 && (i === 14 || i === 15) && r.chance(dens)) hit(d.snare, s, i === 14 ? 0.35 : 0.5);
-      }
-      if (role !== 'INTRO' || dens > 0.25) {
-        if (dens < 0.3) { if (i % 4 === 2) hit(d.hat, s, 0.5); }
-        else if (dens < 0.7) { if (i % 2 === 0) hit(d.hat, s, i % 4 === 0 ? 0.7 : 0.5); }
-        else hit(d.hat, s, i % 2 ? 0.35 : 0.7);
-      }
-      if (ctx.lineAcc[s] && r.chance(0.3 + dens * 0.3)) hit(d.perc, s, 0.62);
-    }
-    if (r.chance(0.5)) { d.hat[30] = 0; hit(d.ohat, 30, 0.6); }
-  }
-  function drumsTechno(ctx, r, d) {
-    var dens = ctx.dens, role = ctx.role, pr = IG.rng(ctx.key + '|percgrid');
-    var percPos = pr.shuffle([3, 6, 7, 11, 13, 14]).slice(0, pr.int(2, 4));
-    var openHat = (role === 'B' || role === 'PEAK') && ctx.feel !== 1;
-    for (var s = 0; s < STEPS; s++) {
-      var i = s % 16;
-      if (i % 4 === 0) hit(d.kick, s, i === 0 ? 1 : 0.92);
-      if (i % 4 === 2) { if (openHat) hit(d.ohat, s, 0.68); else hit(d.hat, s, 0.75); }
-      if (dens > 0.5 && s % 2 === 1 && r.chance(dens)) hit(d.hat, s, 0.28 + r() * 0.14);
-      if ((role === 'A' || role === 'B' || role === 'PEAK' || dens > 0.4) && (i === 4 || i === 12)) hit(d.snare, s, 0.85);
-      if (percPos.indexOf(i) >= 0 && r.chance(0.4 + dens * 0.5)) hit(d.perc, s, 0.5 + r() * 0.15);
-    }
-    if (r.chance(0.3)) hit(d.tom, 31, 0.5);
-  }
-  function drumsFunk(ctx, r, d) {
-    var dens = ctx.dens;
-    var K = [[0, 10], [0, 3, 10], [0, 7, 10], [0, 8, 11]][ctx.feel % 4];
-    var K2 = K.slice();
-    if (r.chance(0.5)) K2.push(r.pick([6, 14, 15]));
-    for (var s = 0; s < STEPS; s++) {
-      var i = s % 16, k = s < 16 ? K : K2;
-      if (k.indexOf(i) >= 0) hit(d.kick, s, i === 0 ? 0.98 : 0.8);
-      if (i === 4 || i === 12) hit(d.snare, s, 0.95);
-      if ([2, 7, 9, 11, 15].indexOf(i) >= 0 && r.chance(dens * 0.6)) hit(d.snare, s, 0.18 + r() * 0.14);
-      if (i % 2 === 0) hit(d.hat, s, i % 4 === 0 ? 0.65 : 0.5);
-      else if (dens > 0.6 && r.chance(dens * 0.5)) hit(d.hat, s, 0.25);
-    }
-    [14, 30].forEach(function (s) { if (r.chance(0.55)) { d.hat[s] = 0; hit(d.ohat, s, 0.6); } });
-    if (dens > 0.5) { var p = r.int(0, 31); hit(d.perc, p, 0.35); }
-  }
-  function drumsAmbient(ctx, r, d) {
-    var dens = ctx.dens, role = ctx.role, i;
-    if (role !== 'BREAK') hit(d.kick, 0, role === 'INTRO' ? 0.45 : 0.6);
-    if (dens > 0.4 && role !== 'BREAK') hit(d.kick, 22, 0.4);
-    var np = (role === 'BREAK' ? 1 : 2) + Math.round(dens * 3);
-    for (i = 0; i < np; i++) hit(d.perc, r.int(0, 31), 0.2 + r() * 0.3);
-    if (role !== 'INTRO' && role !== 'BREAK' && r.chance(0.5)) hit(d.tom, 24, 0.4);
-    if (dens > 0.5) { hit(d.hat, 8, 0.2); hit(d.hat, 24, 0.2); }
-    if (dens > 0.6 && r.chance(0.5)) hit(d.snare, r.pick([12, 28]), 0.3);
-  }
-  // Break-Pattern: erster Takt fast leer, zweiter Takt Aufbau-Wirbel
-  function drumsBreak(ctx, r, d) {
-    var s;
-    if (ctx.style === 'ambient') { drumsAmbient(ctx, r, d); return; }
-    hit(d.tom, 0, 0.5);
-    if (ctx.style === 'funk') {
-      hit(d.kick, 16, 0.9); hit(d.snare, 20, 0.9); hit(d.kick, 26, 0.8);
-      for (s = 24; s < 32; s++) if (r.chance(0.6)) { if (s % 2) hit(d.tom, s, 0.6 + (s - 24) * 0.05); else hit(d.snare, s, 0.6 + (s - 24) * 0.05); }
-      return;
-    }
-    var from = ctx.style === 'march' ? 16 : 20;
-    for (s = from; s < STEPS; s++) {
-      var t = (s - from) / (STEPS - 1 - from);
-      if (ctx.style === 'techno' && s < 24 && s % 2 === 1) continue;
-      hit(d.snare, s, 0.2 + 0.8 * t);
-    }
-    hit(d.kick, 16, 0.9);
-    if (ctx.style === 'march') { hit(d.kick, 24, 0.85); [28, 29, 30, 31].forEach(function (x, k) { hit(d.tom, x, 0.75 + k * 0.08); }); }
-  }
-  function applyFill(ctx, r, d) {
-    var len = ctx.style === 'ambient' ? 4 : (ctx.dens > 0.55 ? 8 : 4), start = STEPS - len, s, k;
-    for (s = start; s < STEPS; s++) ['snare', 'hat', 'ohat', 'tom', 'perc'].forEach(function (row) { d[row][s] = 0; });
-    if (ctx.style === 'march' || ctx.style === 'techno') {
-      for (s = start; s < STEPS; s++) {
-        k = (s - start) / (len - 1);
-        var v = 0.35 + 0.62 * k;
-        if (ctx.style === 'march' && s >= STEPS - 4 && s % 2 === 1) hit(d.tom, s, v);
-        else hit(d.snare, s, v);
-      }
-      if (ctx.style === 'march') { hit(d.kick, 31, 0.9); if (len === 8) hit(d.kick, 26, 0.8); }
-    } else if (ctx.style === 'funk') {
-      for (s = start; s < STEPS; s++) {
-        if (r.chance(0.7)) { if (r.chance(0.55)) hit(d.snare, s, 0.65 + r() * 0.3); else hit(d.tom, s, 0.6 + r() * 0.3); }
-      }
-      hit(d.kick, start, 0.85);
-    } else {
-      [start, start + 2, start + 3].forEach(function (x, j) { hit(d.tom, x, 0.35 + j * 0.12); });
-    }
-  }
-  function buildDrums(ctx, r) {
-    var d = emptyDrums();
-    ctx.lineAcc = ctx.line.map(function (c) { return c.acc; });
-    if (ctx.role === 'BREAK') { drumsBreak(ctx, r, d); return d; }
-    ({ march: drumsMarch, techno: drumsTechno, funk: drumsFunk, ambient: drumsAmbient })[ctx.style](ctx, r, d);
-    if (ctx.role === 'OUTRO' && ctx.style !== 'ambient') { d.ohat = zeros(); d.perc = zeros(); }
-    if (ctx.fill) applyFill(ctx, r, d);
+  // ---------- Stile ----------
+  function TR(gen, name, dev, preset, o) { return mixO({ gen: gen, name: name, dev: dev, preset: preset }, o || {}); }
+  var KIT = function (synth, o) { return TR('kit', 'Drums', 'drum', synth, mixO({ acPreset: 'Akustik-Kit', acTh: 0.3 }, o || {})); };
+  var FXT = TR('fx', 'FX', 'synth', 'Drohne', {});
+  var BASE = {
+    form: 'song', modes: 'both', minScales: ['minor', 'dorian'], majScales: ['major', 'mixolydian'], feel: 'straight', swing: [0, 0], laid: 0,
+    prog: {}, groove: { intro: 'pop', verse: 'pop', pre: 'pop', chorus: 'popCh', bridge: 'rockBr', solo: 'popCh', brk: 'none', outro: 'pop', build: 'roll', drop: 'popCh', breakdown: 'none', theme: 'pop', climax: 'popCh', chorus12: 'pop' },
+    perc: {}, fills: ['toms', 'roll', 'flam'], bass: { verse: 'pop', chorus: 'pop2', bridge: 'ballad', intro: 'ballad', outro: 'ballad' }, bassReg: [28, 50],
+    comp: { type: 'grip', verse: 'strum', chorus: 'strum', bridge: 'strumSlow' }, comp2: { type: 'power', verse: 'hold', chorus: 'power8' },
+    keys: { type: 'block', verse: 'arp8', chorus: 'quarters' }, arp: { pat: '0123', rate: 2 }, brass: { type: 'stab', verse: 'brassFunk', chorus: 'brassFunk' },
+    lead: { dens: 0.5, sync: 0.3, center: 70 }, master: { drive: 0.15, grit: 0.2, tape: 0.45, humanize: 0.55, pump: 0.15, width: 0.6, reverb: 0.25, delay: 0.25 },
+    acBias: 0, rueck: 0.3, rit: 0.3, end: 'ring', vox: 0, fx: true, stop: 0.35, kind: 'soft', pre: 0.6, solo: 0.35, arr: {}, delaySync: '1/8.'
+  };
+  var DEF_PROG = {
+    min: { verse: ['minA', 'minB', 'minC'], chorus: ['minF', 'minE', 'minD'], bridge: ['minE', 'minG'], pre: ['preMin', 'preMin2'] },
+    maj: { verse: ['pop3', 'pop4', 'folk1'], chorus: ['pop1', 'pop2', 'chMaj'], bridge: ['bridgeMaj', 'bridgeMaj2'], pre: ['preMaj', 'preMaj2'] }
+  };
+  function ST(id, label, group, bpm, o) {
+    var d = mixO(BASE, o);
+    ['groove', 'bass', 'comp', 'comp2', 'keys', 'arp', 'brass', 'lead', 'master', 'perc', 'arr'].forEach(function (k) { if (o[k] && BASE[k]) d[k] = mixO(BASE[k], o[k]); });
+    d.id = id; d.label = label; d.group = group; d.bpm = bpm;
     return d;
   }
+  var G_IND = 'Industrial & Metal', G_ROCK = 'Rock & Pop', G_EL = 'Elektronisch', G_GR = 'Groove', G_FILM = 'Filmmusik & Ambient', G_WORLD = 'Welt & Akustik';
+  var METAL = {
+    modes: 'min', minScales: ['phrygian', 'minor', 'harmonicMinor'], kind: 'ind', acBias: -0.1, fills: ['roll', 'toms', 'flam', 'r32'],
+    comp: { type: 'power', verse: 'chugV', pre: 'power8', chorus: 'chug', bridge: 'hold', solo: 'chug', intro: 'hold', outro: 'hold' },
+    comp2: { type: 'power', verse: 'chugV', chorus: 'chug', pre: 'power8', bridge: 'doom' },
+    bass: { verse: 'root8', pre: 'root8', chorus: 'root16', bridge: 'whole', solo: 'root8', intro: 'whole', outro: 'whole' },
+    master: { drive: 0.45, grit: 0.6, tape: 0.35, humanize: 0.45, pump: 0.2, width: 0.65, reverb: 0.2, delay: 0.2 }, masterAuto: true, rueck: 0.25, pre: 0.5, solo: 0.55
+  };
+  var STYLE_LIST = [
+    ST('march', 'Industrial Metal March', G_IND, [108, 128], mixO(METAL, {
+      prog: { min: { verse: ['phr', 'march1'], chorus: ['minD', 'metal1'], bridge: ['minE', 'doom2'], pre: ['preMin2'] } },
+      groove: { intro: 'march', verse: 'march', pre: 'roll', chorus: 'marchCh', bridge: 'doom', solo: 'marchCh', outro: 'march' }, perc: { verse: 'metal', chorus: 'metal', bridge: 'metal' },
+      bass: { verse: 'root8', chorus: 'march', bridge: 'whole' }, lead: { dens: 0.45, sync: 0.15, center: 70 }, vox: 0.7, end: 'ring', stop: 0.5,
+      brass: { type: 'fanfare', verse: 'fanfare', chorus: 'fanfare', bridge: 'half' },
+      tracks: [KIT('Industrial-Kit', { acTh: 9 }), TR('perc', 'Metall', 'drum', 'Schrottplatz'), TR('bass', 'Bass', 'synth', 'Knurr-Bass'),
+        TR('comp', 'Gitarre L', 'guitar', 'Industrial-Wand', { pan: -0.75 }), TR('comp2', 'Gitarre R', 'guitar', 'Industrial-Wand', { pan: 0.75, params: { 'pu.pos': 'beide', 'amp.mid': -6 } }),
+        TR('lead', 'Lead', 'synth', 'Säge-Lead'), TR('lead2', 'Blech', 'rompler', 'Blech-Stich', { ac: 'trumpet', acTh: 0.2 }), TR('pad', 'Chor', 'rompler', 'Chor-Aah'),
+        TR('brass', 'Fanfare', 'rompler', 'Orchester-Hit', { ac: 'horn', acTh: 0.45 }), TR('vox', 'Vox', 'vox', 'Kommando'), FXT]
+    })),
+    ST('techno', 'Industrial Techno / EBM', G_IND, [126, 140], {
+      form: 'edm', modes: 'min', minScales: ['phrygian', 'minor', 'locrian'], kind: 'ind', acBias: -0.4,
+      prog: { min: { verse: ['techno', 'techno2'], chorus: ['techno2', 'minA'], bridge: ['amb1'], pre: ['techno'] } },
+      groove: { intro: 'kickOnly', build: 'roll', drop: 'fourCh', breakdown: 'none', outro: 'four' }, perc: { build: 'metal', drop: 'metal', outro: 'metal' },
+      bass: { build: 'ebm', drop: 'ebm', breakdown: 'whole', intro: 'ebm', outro: 'ebm' }, comp: { type: 'close', build: 'stabOff', drop: 'stabOff', breakdown: 'hold' },
+      arp: { pat: '0120', rate: 1 }, lead: { dens: 0.4, sync: 0.4, center: 72 }, vox: 0.5, end: 'fade', stop: 0.2, arr: { intro: { kit: 1, bass: 0.6 } },
+      master: { drive: 0.32, grit: 0.5, tape: 0.3, humanize: 0.2, pump: 0.5, width: 0.7, reverb: 0.25, delay: 0.3 }, masterAuto: true, rit: 0,
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('perc', 'Perkussion', 'drum', 'Hybrid-Kit'), TR('bass', 'Bass', 'synth', 'EBM-Bass'), TR('comp', 'Stab', 'synth', 'Stab'),
+        TR('arp', 'Arp', 'synth', 'Puls-Arp'), TR('pad', 'Pad', 'synth', 'Dunkel-Pad'), TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('vox', 'Vox', 'vox', 'Kaputter Lautsprecher'), FXT]
+    }),
+    ST('thrash', 'Thrash / Speed Metal', G_IND, [168, 196], mixO(METAL, {
+      prog: { min: { verse: ['thrash', 'phr2'], chorus: ['metal1', 'minB'], bridge: ['phr'], pre: ['preMin2'] } },
+      groove: { intro: 'thrash', verse: 'thrash', pre: 'thrash', chorus: 'dblbass', bridge: 'blast', solo: 'thrash', outro: 'dblbass' },
+      comp: { verse: 'gallop', chorus: 'chug', pre: 'power8', solo: 'gallop' }, comp2: { verse: 'gallop', chorus: 'chug' }, bass: { verse: 'gallop', chorus: 'root8', solo: 'gallop' },
+      lead: { dens: 0.55, sync: 0.1, center: 72 }, solo: 0.8, stop: 0.4,
+      tracks: [KIT('Industrial-Kit', { acTh: 0.25 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.3 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Industrial-Wand', { pan: -0.8 }), TR('comp2', 'Gitarre R', 'guitar', 'Tiefgestimmt-Chug', { pan: 0.8, params: { 'str.tune': 0 } }),
+        TR('lead', 'Lead-Gitarre', 'guitar', 'Fuzz-Lead'), TR('lead2', 'Harmonie-Gitarre', 'guitar', 'Fuzz-Lead', { pan: 0.3 }), TR('pad', 'Chor', 'rompler', 'Chor-Aah', { vol: 0.28 }), FXT]
+    })),
+    ST('doom', 'Doom / Sludge', G_IND, [58, 76], mixO(METAL, {
+      prog: { min: { verse: ['doom', 'doom2'], chorus: ['metal1', 'minF'], bridge: ['phr'], pre: ['preMin'] } },
+      groove: { intro: 'none', verse: 'doom', pre: 'doom', chorus: 'doomCh', bridge: 'doom', solo: 'doomCh', outro: 'doom' },
+      comp: { verse: 'doom', chorus: 'doom2', pre: 'doom2', bridge: 'hold', solo: 'doom2' }, comp2: { verse: 'hold', chorus: 'doom' }, bass: { verse: 'doom', chorus: 'half', bridge: 'whole', solo: 'half' },
+      lead: { dens: 0.25, sync: 0.1, center: 67 }, rit: 0.6, pre: 0.3, solo: 0.5, fills: ['toms', 'flam'], master: { reverb: 0.32, drive: 0.5, grit: 0.65 },
+      tracks: [KIT('Industrial-Kit', { acTh: 0.25 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.35 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Industrial-Wand', { pan: -0.7 }), TR('comp2', 'Gitarre R', 'guitar', 'Industrial-Wand', { pan: 0.7, params: { 'amp.mid': -8 } }),
+        TR('lead', 'Lead-Gitarre', 'guitar', 'Fuzz-Lead'), TR('drone', 'Drohne', 'synth', 'Drohne'), TR('pad', 'Chor', 'rompler', 'Chor-Aah', { ac: 'cello', acTh: 0.6 }), FXT]
+    })),
+    ST('numetal', 'Nu-Metal-Groove', G_IND, [90, 110], mixO(METAL, {
+      prog: { min: { verse: ['numetal', 'phr'], chorus: ['minA', 'minF'], bridge: ['doom2'], pre: ['preMin'] } },
+      groove: { intro: 'numetal', verse: 'numetal', pre: 'numetal', chorus: 'numetalCh', bridge: 'rockBr', solo: 'numetalCh', outro: 'numetal' },
+      comp: { verse: 'numetalV', chorus: 'numetal', pre: 'power8', bridge: 'hold' }, comp2: { verse: 'hold', chorus: 'numetal' }, bass: { verse: 'numetal', chorus: 'numetal', bridge: 'whole' },
+      lead: { dens: 0.4, sync: 0.45, center: 69 }, vox: 0.5, solo: 0.2,
+      keys: { type: 'stab', verse: 'stab', chorus: 'stab' },
+      tracks: [KIT('Break-Kit', { acTh: 0.3 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.3 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Industrial-Wand', { pan: -0.75 }), TR('comp2', 'Gitarre R', 'guitar', 'Industrial-Wand', { pan: 0.75 }),
+        TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('keys', 'Sampler', 'rompler', 'FM-Glocke', { vol: 0.35 }), TR('vox', 'Vox', 'vox', 'Kommando'), FXT]
+    })),
+    ST('hardrock', 'Hard Rock', G_ROCK, [110, 136], {
+      modes: 'both', minScales: ['minor', 'dorian'], majScales: ['mixolydian', 'major'], acBias: 0.3, kind: 'ind',
+      prog: { min: { verse: ['hardMin', 'minA'], chorus: ['minF', 'minB'], bridge: ['minE'] }, maj: { verse: ['hard1', 'hard2', 'mix'], chorus: ['rock2', 'pop1'], bridge: ['bridgeMaj'] } },
+      groove: { intro: 'hard', verse: 'hard', pre: 'hard', chorus: 'hardCh', bridge: 'rockBr', solo: 'hardCh', outro: 'hardCh' },
+      comp: { type: 'power', verse: 'rockVerse', pre: 'power8', chorus: 'rockChorus', bridge: 'hold', solo: 'power8', intro: 'hold', outro: 'hold' },
+      comp2: { type: 'power', verse: 'hold', chorus: 'power8' }, bass: { verse: 'rock', pre: 'root8', chorus: 'root8', bridge: 'pop', solo: 'root8' },
+      lead: { dens: 0.5, sync: 0.3, center: 70 }, solo: 0.7, master: { drive: 0.3, grit: 0.4, tape: 0.45, humanize: 0.55 }, masterAuto: true, rueck: 0.4,
+      tracks: [KIT('Break-Kit'), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.1 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Crunch-Rhythmus', { pan: -0.7 }), TR('comp2', 'Gitarre R', 'guitar', 'Crunch-Rhythmus', { pan: 0.7, params: { 'dbl.amount': 0.5 } }),
+        TR('lead', 'Lead-Gitarre', 'guitar', 'Fuzz-Lead'), TR('lead2', 'Synth-Dopplung', 'synth', 'Säge-Lead', { vol: 0.4 }), TR('pad', 'Orgel', 'rompler', 'Orgel', { vol: 0.3 }), FXT]
+    }),
+    ST('punk', 'Punk', G_ROCK, [160, 200], {
+      modes: 'both', majScales: ['major', 'mixolydian'], acBias: 0.25, kind: 'ind', pre: 0.3, solo: 0.15, stop: 0.55, rueck: 0.3, rit: 0,
+      prog: { min: { verse: ['minA', 'minB'], chorus: ['minF', 'minA'] }, maj: { verse: ['punk1', 'punk3'], chorus: ['punk2', 'pop4'], bridge: ['rock1'] } },
+      groove: { intro: 'punkCh', verse: 'punk', pre: 'punk', chorus: 'punkCh', bridge: 'rockBr', solo: 'punkCh', outro: 'punkCh' },
+      comp: { type: 'power', verse: 'punk', chorus: 'punk', bridge: 'half', pre: 'punk', intro: 'punk', outro: 'punk' }, comp2: { type: 'power', verse: 'punk', chorus: 'punk' },
+      bass: { verse: 'root8', chorus: 'root8', bridge: 'half', intro: 'root8', outro: 'root8' }, lead: { dens: 0.55, sync: 0.15, center: 68 },
+      master: { drive: 0.35, grit: 0.45, tape: 0.5, humanize: 0.5 }, masterAuto: true,
+      tracks: [KIT('Break-Kit'), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.1 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Crunch-Rhythmus', { pan: -0.8, params: { 'amp.gain': 0.75 } }), TR('comp2', 'Gitarre R', 'guitar', 'Crunch-Rhythmus', { pan: 0.8, params: { 'amp.gain': 0.75 } }),
+        TR('lead', 'Lead', 'guitar', 'Fuzz-Lead'), TR('lead2', 'Dopplung', 'synth', 'Rechteck-Lead', { vol: 0.35 }), FXT]
+    }),
+    ST('grunge', 'Alternative / Grunge', G_ROCK, [96, 124], {
+      modes: 'min', minScales: ['minor', 'dorian'], acBias: 0.3, kind: 'ind', pre: 0.5,
+      prog: { min: { verse: ['grunge1', 'minC'], chorus: ['grunge2', 'minF'], bridge: ['minE'], pre: ['preMin'] } },
+      groove: { intro: 'none', verse: 'grungeV', pre: 'rock', chorus: 'grungeCh', bridge: 'rockBr', solo: 'grungeCh', outro: 'grungeV' },
+      comp: { type: 'power', verse: 'hold', pre: 'power8', chorus: 'rockChorus', bridge: 'hold' }, comp2: { type: 'power', chorus: 'power8', verse: 'hold' },
+      arp: { pat: '0121', rate: 2 }, bass: { verse: 'pop', chorus: 'root8', bridge: 'ballad' }, lead: { dens: 0.4, sync: 0.3, center: 67 },
+      arr: { verse: { comp: 0, comp2: 0, arp: 1 }, chorus: { arp: 0 }, intro: { arp: 1 } }, master: { drive: 0.3, grit: 0.45 }, masterAuto: true,
+      tracks: [KIT('Break-Kit'), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.1 }), TR('arp', 'Clean-Gitarre', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_electric', acTh: 0.4, pan: -0.4 }),
+        TR('comp', 'Gitarre L', 'guitar', 'Crunch-Rhythmus', { pan: -0.75, params: { 'amp.gain': 0.85 } }), TR('comp2', 'Gitarre R', 'guitar', 'Industrial-Wand', { pan: 0.75 }),
+        TR('lead', 'Lead', 'guitar', 'Fuzz-Lead'), TR('pad', 'Orgel', 'rompler', 'Orgel', { vol: 0.25 }), FXT]
+    }),
+    ST('poprock', 'Pop-Rock', G_ROCK, [100, 130], {
+      modes: 'both', acBias: 0.3, rueck: 0.55, pre: 0.75,
+      prog: { maj: { verse: ['pop3', 'pop4'], chorus: ['pop1', 'chMaj'], bridge: ['bridgeMaj'], pre: ['preMaj'] }, min: { verse: ['minA', 'minC'], chorus: ['minF', 'chMin'], bridge: ['minE'] } },
+      groove: { intro: 'pop', verse: 'popV', pre: 'pop', chorus: 'rockCh', bridge: 'rockBr', solo: 'rockCh', outro: 'pop' },
+      comp: { type: 'grip', verse: 'strum8', chorus: 'strum', bridge: 'strumSlow' }, comp2: { type: 'power', verse: 'hold', chorus: 'power8', pre: 'power8' },
+      keys: { type: 'block', verse: 'arp8', chorus: 'quarters', bridge: 'hold' }, lead: { dens: 0.5, sync: 0.35, center: 70 }, perc: { chorus: 'tamb' },
+      tracks: [KIT('Break-Kit'), TR('perc', 'Tamburin', 'drum', 'Lo-Fi-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.05 }),
+        TR('comp', 'Akustikgitarre', 'guitar', 'Akustik-DI', { ac: 'guitar_steel', acTh: 0.2, pan: -0.55 }), TR('comp2', 'E-Gitarre', 'guitar', 'Crunch-Rhythmus', { pan: 0.65 }),
+        TR('keys', 'Klavier', 'rompler', 'Orgel', { ac: 'piano', acTh: 0.2 }), TR('lead', 'Lead', 'synth', 'Säge-Lead', { ac: 'sax', acTh: 0.85 }), TR('lead2', 'Lead-Gitarre', 'guitar', 'Fuzz-Lead', { vol: 0.42 }),
+        TR('counter', 'Streicher', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0.4 }), FXT]
+    }),
+    ST('synthpop', 'Synth-Pop', G_ROCK, [108, 128], {
+      modes: 'both', acBias: -0.3, pre: 0.7, rueck: 0.4,
+      prog: { maj: { verse: ['pop2', 'pop4'], chorus: ['pop1', 'chMaj'], bridge: ['bridgeMaj2'] }, min: { verse: ['minA', 'minB'], chorus: ['minF', 'trance2'], bridge: ['minE'] } },
+      groove: { intro: 'synthpop', verse: 'synthpop', pre: 'synthpop', chorus: 'fourCh', bridge: 'pop', solo: 'fourCh', outro: 'synthpop' }, perc: { verse: 'tamb', chorus: 'shaker' },
+      bass: { verse: 'root8', chorus: 'octave', bridge: 'half', intro: 'root8' }, comp: { type: 'close', verse: 'stab', chorus: 'stabOff', bridge: 'hold' },
+      arp: { pat: '0123', rate: 1 }, lead: { dens: 0.5, sync: 0.4, center: 71 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('perc', 'Perkussion', 'drum', 'Hybrid-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'EBM-Bass'), TR('comp', 'Stabs', 'synth', 'Stab'),
+        TR('arp', 'Arp', 'synth', 'Puls-Arp'), TR('pad', 'Pad', 'synth', 'Breit-Pad'), TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('lead2', 'Hook-Synth', 'synth', 'Säge-Lead', { vol: 0.42 }),
+        TR('counter', 'Streicher', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0.5 }), FXT]
+    }),
+    ST('bluesrock', 'Blues-Rock', G_ROCK, [78, 108], {
+      form: 'blues', feel: 'triplet', modes: 'maj', majScales: ['blues'], blue: true, acBias: 0.35, kind: 'ind',
+      prog: { maj: { chorus: ['blues', 'blues2'] } }, oneProg: true,
+      groove: { intro: 'shuffle', chorus12: 'shuffle', solo: 'shuffleCh', outro: 'shuffle', chorus: 'shuffleCh' },
+      bass: { intro: 'boogie', chorus12: 'boogie', solo: 'boogie', outro: 'half', chorus: 'boogie' }, comp: { type: 'power', intro: 'blues', chorus12: 'blues', solo: 'blues', outro: 'hold', chorus: 'blues' },
+      keys: { type: 'comp', chorus12: 'jazz2', solo: 'jazz2' }, lead: { dens: 0.45, sync: 0.35, center: 69 }, rit: 0.7, fills: ['trip', 'flam'], master: { humanize: 0.7, drive: 0.25, grit: 0.35 },
+      tracks: [KIT('Break-Kit'), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.05 }), TR('comp', 'Rhythmusgitarre', 'guitar', 'Crunch-Rhythmus', { pan: -0.6 }),
+        TR('keys', 'Orgel', 'rompler', 'Orgel', { ac: 'piano', acTh: 0.6, pan: 0.4 }), TR('lead', 'Lead-Gitarre', 'guitar', 'Fuzz-Lead'), TR('lead2', 'Mundharmonika', 'synth', 'Rechteck-Lead', { vol: 0.35, ac: 'sax', acTh: 0.7 })]
+    }),
+    ST('synthwave', 'Synthwave / Retrowave', G_EL, [80, 110], {
+      modes: 'min', minScales: ['minor', 'dorian'], acBias: -0.4, pre: 0.6,
+      prog: { min: { verse: ['sw1', 'sw2'], chorus: ['sw3', 'minF'], bridge: ['minE'], pre: ['preMin2'] } },
+      groove: { intro: 'hats', verse: 'synthwave', pre: 'synthwave', chorus: 'synthwaveCh', bridge: 'pop', solo: 'synthwaveCh', outro: 'synthwave' },
+      bass: { verse: 'synthwave', chorus: 'root16', bridge: 'half', intro: 'synthwave', outro: 'synthwave' }, arp: { pat: '01230123', rate: 1 },
+      lead: { dens: 0.45, sync: 0.3, center: 72 }, master: { width: 0.85, reverb: 0.32, delay: 0.35, tape: 0.55 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass'), TR('arp', 'Arp', 'synth', 'Puls-Arp'), TR('pad', 'Pad', 'synth', 'Breit-Pad'),
+        TR('lead', 'Lead', 'synth', 'Säge-Lead'), TR('lead2', 'Hook-Dopplung', 'synth', 'Rechteck-Lead', { vol: 0.38 }), TR('counter', 'Gegenstimme', 'synth', 'Rechteck-Lead', { vol: 0.32 }), FXT]
+    }),
+    ST('house', 'House', G_EL, [120, 128], {
+      form: 'edm', modes: 'both', minScales: ['dorian', 'minor'], majScales: ['major'], acBias: -0.2, swing: [0.04, 0.12], rit: 0, end: 'fade',
+      prog: { min: { verse: ['house1', 'minA'], chorus: ['house1'], bridge: ['minE'], pre: ['minA'] }, maj: { verse: ['houseMaj', 'houseMaj2'], chorus: ['houseMaj'], bridge: ['houseMaj2'], pre: ['houseMaj'] } },
+      groove: { intro: 'houseV', build: 'roll', drop: 'house', breakdown: 'none', outro: 'houseV' }, perc: { drop: 'shaker', build: 'shaker', outro: 'shaker' },
+      bass: { build: 'house', drop: 'house', breakdown: 'whole', intro: 'house', outro: 'house' }, keys: { type: 'stab', build: 'houseStab', drop: 'houseStab', breakdown: 'hold', intro: 'houseStab' },
+      lead: { dens: 0.4, sync: 0.5, center: 72 }, vox: 0.3, arr: { intro: { kit: 1, keys: 0.5 } }, master: { pump: 0.55, drive: 0.2, grit: 0.25, width: 0.7 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('perc', 'Shaker', 'drum', 'Lo-Fi-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'Sub-Bass'), TR('keys', 'Klavier', 'rompler', 'Orgel', { ac: 'piano', acTh: 0.35 }),
+        TR('pad', 'Pad', 'synth', 'Breit-Pad'), TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('vox', 'Vox', 'vox', 'Chor-Droide'), FXT]
+    }),
+    ST('melotechno', 'Techno (melodisch)', G_EL, [120, 128], {
+      form: 'edm', modes: 'min', minScales: ['minor', 'dorian', 'phrygian'], acBias: -0.4, rit: 0, end: 'fade',
+      prog: { min: { verse: ['techno2', 'minA'], chorus: ['minA', 'minB'], bridge: ['amb3'], pre: ['techno2'] } },
+      groove: { intro: 'four', build: 'roll', drop: 'fourCh', breakdown: 'none', outro: 'four' }, perc: { drop: 'metal', build: 'metal' },
+      bass: { build: 'trance', drop: 'ebm', breakdown: 'whole', intro: 'house', outro: 'house' }, arp: { pat: '02130213', rate: 1 },
+      lead: { dens: 0.3, sync: 0.35, center: 70 }, arr: { intro: { kit: 1 } }, master: { pump: 0.45, width: 0.75, reverb: 0.3, delay: 0.35 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('perc', 'Perkussion', 'drum', 'Hybrid-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'EBM-Bass'), TR('arp', 'Sequenz', 'synth', 'Puls-Arp'),
+        TR('pad', 'Pad', 'synth', 'Dunkel-Pad'), TR('lead', 'Lead', 'synth', 'Säge-Lead'), TR('counter', 'Streicher', 'synth', 'Breit-Pad', { ac: 'strings_ens', acTh: 0.55, vol: 0.32 }), FXT]
+    }),
+    ST('trance', 'Trance', G_EL, [134, 140], {
+      form: 'edm', modes: 'min', minScales: ['minor', 'harmonicMinor'], acBias: -0.4, rit: 0, end: 'fade', rueck: 0,
+      prog: { min: { verse: ['trance1', 'trance3'], chorus: ['trance2', 'trance1'], bridge: ['minE'], pre: ['trance3'] } },
+      groove: { intro: 'four', build: 'roll', drop: 'trance', breakdown: 'none', outro: 'four' },
+      bass: { build: 'trance', drop: 'trance', breakdown: 'whole', intro: 'trance', outro: 'trance' }, arp: { pat: '0123210', rate: 1 },
+      lead: { dens: 0.55, sync: 0.35, center: 72 }, arr: { intro: { kit: 1 }, breakdown: { lead: 1 } }, master: { pump: 0.5, width: 0.8, reverb: 0.35, delay: 0.35 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('bass', 'Bass', 'synth', 'EBM-Bass'), TR('arp', 'Arp', 'synth', 'Puls-Arp'), TR('pad', 'Pad', 'synth', 'Breit-Pad'),
+        TR('lead', 'Supersaw', 'synth', 'Säge-Lead', { params: { 'unison.voices': 3, 'unison.detune': 26, 'unison.spread': 0.8 } }), TR('lead2', 'Pluck', 'synth', 'Rechteck-Lead', { vol: 0.38 }), FXT]
+    }),
+    ST('dnb', 'Drum & Bass', G_EL, [170, 176], {
+      form: 'edm', modes: 'both', minScales: ['minor', 'dorian'], majScales: ['major'], acBias: -0.2, rit: 0, end: 'fade',
+      prog: { min: { verse: ['minA', 'trance3'], chorus: ['minF', 'minA'], bridge: ['minE'], pre: ['minB'] }, maj: { verse: ['chill3', 'houseMaj'], chorus: ['houseMaj'], bridge: ['houseMaj2'], pre: ['chill3'] } },
+      groove: { intro: 'hats', build: 'dnb', drop: 'dnbCh', breakdown: 'none', outro: 'dnb' },
+      bass: { build: 'dnb', drop: 'dnb', breakdown: 'whole', intro: 'whole', outro: 'dnb' }, keys: { type: 'block', drop: 'hold', breakdown: 'arp8', build: 'hold', intro: 'arp8' },
+      lead: { dens: 0.35, sync: 0.4, center: 72 }, master: { pump: 0.35, width: 0.75, reverb: 0.3 },
+      tracks: [KIT('Break-Kit', { acTh: 9 }), TR('bass', 'Reese', 'synth', 'Knurr-Bass'), TR('keys', 'Rhodes', 'rompler', 'FM-Glocke', { ac: 'piano', acTh: 0.45 }), TR('pad', 'Pad', 'synth', 'Breit-Pad'),
+        TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('vox', 'Vox', 'vox', 'Chor-Droide'), FXT]
+    }),
+    ST('bigbeat', 'Breakbeat / Big Beat', G_EL, [100, 128], {
+      form: 'edm', modes: 'min', minScales: ['dorian', 'minor'], acBias: -0.1, rit: 0, kind: 'ind',
+      prog: { min: { verse: ['bigbeat', 'funk1'], chorus: ['bigbeat', 'minB'], bridge: ['funk3'], pre: ['funk1'] } },
+      groove: { intro: 'brk', build: 'brk', drop: 'brkCh', breakdown: 'hats', outro: 'brk' }, perc: { drop: 'tamb', build: 'tamb' },
+      bass: { build: 'funk2', drop: 'funk', breakdown: 'whole', intro: 'funk2', outro: 'funk2' }, comp: { type: 'power', build: 'stab', drop: 'rockChorus', breakdown: 'hold' },
+      arp: { pat: '0102', rate: 1 }, lead: { dens: 0.4, sync: 0.5, center: 70 }, vox: 0.7, arr: { intro: { kit: 1 } }, master: { drive: 0.35, grit: 0.45, pump: 0.3 }, masterAuto: true,
+      tracks: [KIT('Break-Kit', { acTh: 9 }), TR('perc', 'Tamburin', 'drum', 'Lo-Fi-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass'), TR('comp', 'Gitarre', 'guitar', 'Fuzz-Lead', { pan: -0.5, vol: 0.45 }),
+        TR('arp', 'Acid', 'synth', 'Acid-Linie'), TR('lead', 'Lead', 'synth', 'Säge-Lead'), TR('vox', 'Vox', 'vox', 'Kommando'), FXT]
+    }),
+    ST('dubstep', 'Dubstep / Halftime-Bass', G_EL, [138, 142], {
+      form: 'edm', modes: 'min', minScales: ['phrygian', 'minor'], acBias: -0.4, rit: 0, kind: 'ind',
+      prog: { min: { verse: ['dub', 'phr'], chorus: ['dub', 'phr2'], bridge: ['amb1'], pre: ['dub'] } },
+      groove: { intro: 'none', build: 'roll', drop: 'dubCh', breakdown: 'none', outro: 'dub' },
+      bass: { build: 'whole', drop: 'wobble', breakdown: 'whole', intro: 'whole', outro: 'wobble' }, lead: { dens: 0.35, sync: 0.4, center: 70 }, vox: 0.5,
+      master: { drive: 0.35, grit: 0.55, pump: 0.4 }, masterAuto: true,
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('bass', 'Wobble-Bass', 'synth', 'Knurr-Bass', { params: { 'lfo.filter': 0.6, 'lfo.rate': 4 } }), TR('pad', 'Pad', 'synth', 'Dunkel-Pad'),
+        TR('lead', 'Lead', 'synth', 'Rechteck-Lead'), TR('keys', 'Glocke', 'rompler', 'FM-Glocke', { vol: 0.3 }), TR('vox', 'Vox', 'vox', 'Tiefer Wächter'), FXT],
+      keys: { type: 'stab', breakdown: 'hold', build: 'stab', drop: 'stab' }
+    }),
+    ST('funk', 'Funk', G_GR, [96, 112], {
+      modes: 'min', minScales: ['dorian', 'minorPent'], swing: [0.1, 0.2], acBias: 0.25, stop: 0.6, pre: 0.5,
+      prog: { min: { verse: ['funk1', 'funk2'], chorus: ['funk3', 'funk2'], bridge: ['funkPre'], pre: ['funkPre'] } },
+      groove: { intro: 'funk', verse: 'funk', pre: 'funk', chorus: 'funkCh', bridge: 'brk', solo: 'funkCh', outro: 'funk' }, perc: { chorus: 'conga', verse: 'shaker' },
+      bass: { verse: 'funk', chorus: 'funk2', bridge: 'funk2', intro: 'funk', outro: 'funk' }, comp: { type: 'triadHi', verse: 'funk', chorus: 'funk', bridge: 'skank2' },
+      comp2: { type: 'triadHi', verse: 'funk2', chorus: 'funk2' }, brass: { type: 'stab', verse: 'brassFunk', chorus: 'brassFunk', bridge: 'brassFunk' },
+      lead: { dens: 0.5, sync: 0.6, center: 70 }, master: { drive: 0.12, grit: 0.25, tape: 0.55, humanize: 0.65 }, vox: 0.3,
+      tracks: [KIT('Break-Kit', { acTh: 0.4 }), TR('perc', 'Perkussion', 'drum', 'Lo-Fi-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'rompler', 'Slap-Bass', { ac: 'bass_electric', acTh: 0.3 }),
+        TR('comp', 'Gitarre', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_electric', acTh: 0.4, pan: 0.5 }), TR('comp2', 'Clavinet', 'rompler', 'Clavi-Funk', { pan: -0.5 }),
+        TR('brass', 'Bläser', 'rompler', 'Blech-Stich', { ac: 'trumpet', acTh: 0.25 }), TR('lead', 'Lead', 'synth', 'Rechteck-Lead', { ac: 'sax', acTh: 0.35 }),
+        TR('pad', 'Orgel', 'rompler', 'Orgel', { vol: 0.28 }), TR('vox', 'Vox', 'vox', 'Funk-Roboter'), FXT]
+    }),
+    ST('disco', 'Disco', G_GR, [112, 124], {
+      modes: 'both', minScales: ['minor', 'dorian'], majScales: ['major'], acBias: 0.3, swing: [0, 0.06], rueck: 0.4,
+      prog: { min: { verse: ['disco1'], chorus: ['disco1', 'minF'], bridge: ['minE'] }, maj: { verse: ['disco3', 'disco2'], chorus: ['disco2'], bridge: ['bridgeMaj2'] } },
+      groove: { intro: 'disco', verse: 'disco', pre: 'disco', chorus: 'disco', bridge: 'pop', solo: 'disco', outro: 'disco' }, perc: { verse: 'tamb', chorus: 'cowbell' },
+      bass: { verse: 'disco', chorus: 'disco', bridge: 'pop', intro: 'disco', outro: 'disco' }, comp: { type: 'triadHi', verse: 'disco', chorus: 'disco', bridge: 'skank2' },
+      brass: { type: 'stab', verse: 'brassDisco', chorus: 'brassDisco' }, lead: { dens: 0.5, sync: 0.45, center: 72 }, master: { pump: 0.3, drive: 0.12, grit: 0.15 },
+      tracks: [KIT('Break-Kit', { acTh: 0.4 }), TR('perc', 'Perkussion', 'drum', 'Lo-Fi-Kit', { vol: 0.35 }), TR('bass', 'Bass', 'synth', 'Knurr-Bass', { ac: 'bass_electric', acTh: 0.2 }),
+        TR('comp', 'Gitarre', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_electric', acTh: 0.45, pan: -0.5 }), TR('pad', 'Streicher', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0.35 }),
+        TR('brass', 'Bläser', 'rompler', 'Blech-Stich', { ac: 'trumpet', acTh: 0.35, pan: 0.3 }), TR('lead', 'Lead', 'synth', 'Rechteck-Lead', { ac: 'flute', acTh: 0.6 }), FXT]
+    }),
+    ST('boombap', 'Hip-Hop Boom-Bap', G_GR, [84, 96], {
+      form: 'loop', modes: 'min', minScales: ['dorian', 'minor'], swing: [0.18, 0.3], laid: 0.15, acBias: 0.1, kind: 'ind', vox: 0.7, fx: false, rueck: 0,
+      prog: { min: { verse: ['boom1', 'boom2'], chorus: ['boom2', 'lofiMin2'], bridge: ['funkPre'] } },
+      groove: { intro: 'boom', verse: 'boom', chorus: 'boomCh', bridge: 'boom', outro: 'boom' }, perc: { chorus: 'rim' },
+      bass: { verse: 'boombap', chorus: 'boombap', bridge: 'half', intro: 'boombap', outro: 'boombap' }, keys: { type: 'comp', verse: 'jazz2', chorus: 'jazz', bridge: 'lofi' },
+      lead: { dens: 0.3, sync: 0.4, center: 72 }, master: { tape: 0.65, grit: 0.3, drive: 0.2, humanize: 0.6 }, arr: { verse: { lead: 0.5 } },
+      tracks: [KIT('Lo-Fi-Kit', { acTh: 9 }), TR('perc', 'Rimshot', 'drum', 'Break-Kit', { vol: 0.3 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_upright', acTh: 0.5 }),
+        TR('keys', 'Keys', 'rompler', 'Orgel', { ac: 'piano', acTh: 0.3 }), TR('lead', 'Sample-Hook', 'rompler', 'FM-Glocke'), TR('lead2', 'Bläser-Hook', 'rompler', 'Blech-Stich', { vol: 0.35, ac: 'sax', acTh: 0.5 }),
+        TR('vox', 'Vox', 'vox', 'Funk-Roboter')]
+    }),
+    ST('trap', 'Trap', G_GR, [130, 150], {
+      form: 'loop', modes: 'min', minScales: ['harmonicMinor', 'phrygian', 'minor'], hatRolls: true, acBias: -0.2, kind: 'ind', vox: 0.6, rueck: 0,
+      prog: { min: { verse: ['trap', 'trap2'], chorus: ['trap2', 'minD'], bridge: ['doom2'] } },
+      groove: { intro: 'none', verse: 'trap', chorus: 'trapCh', bridge: 'trap', outro: 'trap' },
+      bass: { verse: 'trap808', chorus: 'trap808', bridge: 'whole', intro: 'whole', outro: 'trap808' }, lead: { dens: 0.35, sync: 0.45, center: 74 },
+      master: { drive: 0.25, grit: 0.35, tape: 0.35, pump: 0.25 },
+      tracks: [KIT('Techno-Kit', { acTh: 9 }), TR('bass', '808', 'synth', 'Sub-Bass', { params: { glide: 90, 'glide.mode': 'legato', 'aenv.s': 0.85, 'aenv.r': 400 } }),
+        TR('lead', 'Glocken-Hook', 'rompler', 'FM-Glocke', { ac: 'flute', acTh: 0.7 }), TR('pad', 'Pad', 'synth', 'Dunkel-Pad'), TR('counter', 'Streicher', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0.45 }),
+        TR('vox', 'Vox', 'vox', 'Tiefer Wächter'), FXT]
+    }),
+    ST('reggae', 'Reggae / Dub', G_GR, [68, 82], {
+      modes: 'both', minScales: ['minor', 'dorian'], majScales: ['major', 'mixolydian'], swing: [0.1, 0.18], acBias: 0.25, rueck: 0, pre: 0.2, delaySync: '1/4.',
+      prog: { min: { verse: ['reggae2', 'reggae4'], chorus: ['reggae4', 'minB'], bridge: ['minE'] }, maj: { verse: ['reggae1', 'reggae3'], chorus: ['reggae3', 'pop1'], bridge: ['bridgeMaj'] } },
+      groove: { intro: 'reggae', verse: 'reggae', pre: 'reggae', chorus: 'steppers', bridge: 'reggae', solo: 'reggae', outro: 'reggae' }, perc: { verse: 'rim', chorus: 'rim' },
+      bass: { verse: 'reggae', chorus: 'steppers', bridge: 'reggae', intro: 'reggae', outro: 'reggae' }, comp: { type: 'triadHi', verse: 'skank', chorus: 'skank2', bridge: 'skank', intro: 'skank', outro: 'skank' },
+      keys: { type: 'stab', verse: 'bubble', chorus: 'bubble' }, lead: { dens: 0.4, sync: 0.45, center: 70 }, dub: true,
+      master: { tape: 0.6, delay: 0.45, drive: 0.1, grit: 0.15, humanize: 0.6 },
+      tracks: [KIT('Break-Kit', { acTh: 0.45 }), TR('perc', 'Rim', 'drum', 'Lo-Fi-Kit', { vol: 0.3 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_electric', acTh: 0.4 }),
+        TR('comp', 'Skank-Gitarre', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_electric', acTh: 0.45, pan: 0.45 }), TR('keys', 'Orgel', 'rompler', 'Orgel', { pan: -0.45 }),
+        TR('lead', 'Melodica', 'synth', 'Rechteck-Lead', { ac: 'clarinet', acTh: 0.5 }), TR('brass', 'Bläser', 'rompler', 'Blech-Stich', { ac: 'trombone', acTh: 0.5 }), FXT],
+      brass: { type: 'stab', verse: 'skank2', chorus: 'brassFunk' }
+    }),
+    ST('lofi', 'Lo-Fi-Beats', G_GR, [70, 88], {
+      form: 'loop', modes: 'both', minScales: ['dorian', 'minor'], majScales: ['major', 'lydian'], swing: [0.2, 0.32], laid: 0.18, acBias: 0.3, fx: false, rueck: 0, end: 'fade', stop: 0.2,
+      prog: { min: { verse: ['lofiMin', 'lofiMin2'], chorus: ['lofiMin2', 'lofiMin'], bridge: ['funkPre'] }, maj: { verse: ['lofi1', 'lofi2'], chorus: ['lofi2', 'chill1'], bridge: ['bridgeMaj2'] } },
+      groove: { intro: 'none', verse: 'lofi', chorus: 'lofi', bridge: 'lofi', outro: 'lofi' }, perc: { verse: 'shaker', chorus: 'shaker' },
+      bass: { verse: 'lofi', chorus: 'lofi', bridge: 'half', intro: 'whole', outro: 'lofi' }, keys: { type: 'comp', verse: 'lofi', chorus: 'jazz2', bridge: 'lofi', intro: 'lofi', outro: 'lofi' },
+      lead: { dens: 0.3, sync: 0.35, center: 74 }, master: { tape: 0.75, grit: 0.25, drive: 0.1, humanize: 0.7, width: 0.55 },
+      tracks: [KIT('Lo-Fi-Kit', { acTh: 9 }), TR('perc', 'Shaker', 'drum', 'Lo-Fi-Kit', { vol: 0.3 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_upright', acTh: 0.35 }),
+        TR('keys', 'E-Piano', 'rompler', 'FM-Glocke', { ac: 'piano', acTh: 0.2 }), TR('lead', 'Melodie', 'rompler', 'FM-Glocke', { ac: 'guitar_nylon', acTh: 0.5 }), TR('pad', 'Chor', 'rompler', 'Lo-Fi-Chor', { vol: 0.28 })]
+    }),
+    ST('ambient', 'Dark Ambient', G_FILM, [60, 80], {
+      form: 'ambient', modes: 'min', minScales: ['phrygian', 'minor', 'locrian'], acBias: 0, kind: 'ind', end: 'fade', rueck: 0, stop: 0,
+      prog: { min: { verse: ['amb1', 'amb2'], chorus: ['amb3', 'amb4'], bridge: ['amb2'] } },
+      groove: { intro: 'none', verse: 'ambient', chorus: 'ambient', breakdown: 'none', outro: 'none' }, perc: { verse: 'sparse', chorus: 'sparse' },
+      bass: { verse: 'doom', chorus: 'whole', breakdown: 'whole', intro: 'whole', outro: 'whole' }, lead: { dens: 0.15, sync: 0.1, center: 74 }, fills: ['toms'],
+      master: { reverb: 0.6, width: 0.75, drive: 0.08, grit: 0.25, delay: 0.45, pump: 0.05 },
+      tracks: [KIT('Ambient-Kit', { acTh: 0.75 }), TR('perc', 'Metall', 'drum', 'Ambient-Kit', { params: { 'perc.tune': -5 } }), TR('bass', 'Sub', 'synth', 'Sub-Bass', { ac: 'contrabass', acTh: 0.5 }),
+        TR('drone', 'Drohne', 'synth', 'Drohne'), TR('pad', 'Pad', 'synth', 'Dunkel-Pad'), TR('lead', 'Glocke', 'rompler', 'FM-Glocke', { ac: 'tubular', acTh: 0.3 }),
+        TR('counter', 'Cello', 'synth', 'Breit-Pad', { ac: 'cello', acTh: 0.3 }), FXT]
+    }),
+    ST('trailer', 'Orchestral / Trailer', G_FILM, [80, 100], {
+      form: 'trailer', modes: 'min', minScales: ['minor', 'harmonicMinor'], acBias: 0.6, rueck: 0.7, rit: 0.6, stop: 0.6, kind: 'ind',
+      prog: { min: { verse: ['trailer1', 'trailer3'], chorus: ['trailer2', 'trailer1'], bridge: ['minE'], pre: ['preMin2'] } },
+      groove: { intro: 'none', verse: 'trailer', build: 'trailer', climax: 'trailerCh', brk: 'none', outro: 'trailer' }, perc: { verse: 'taiko', build: 'taiko', climax: 'taikoCh', outro: 'taiko' },
+      bass: { verse: 'ost8', build: 'ost8', climax: 'ost8', intro: 'whole', outro: 'whole', brk: 'whole' }, comp: { type: 'close', verse: 'ost8', build: 'ost16', climax: 'ost16', intro: 'hold', brk: 'hold' },
+      brass: { type: 'fanfare', verse: 'half', build: 'fanfare', climax: 'fanfare' }, lead: { dens: 0.3, sync: 0.15, center: 67 }, masterAuto: true,
+      master: { reverb: 0.42, width: 0.8, drive: 0.15, grit: 0.25, tape: 0.3, humanize: 0.5 },
+      tracks: [KIT('Ambient-Kit', { acTh: 0.4 }), TR('perc', 'Taiko', 'drum', 'Ambient-Kit', { vol: 0.75 }), TR('bass', 'Kontrabässe', 'synth', 'Sub-Bass', { ac: 'contrabass', acTh: 0.1 }),
+        TR('comp', 'Streicher-Ostinato', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0.1 }), TR('brass', 'Blechbläser', 'rompler', 'Blech-Stich', { ac: 'trombone', acTh: 0.2 }),
+        TR('pad', 'Chor', 'rompler', 'Chor-Aah'), TR('lead', 'Horn-Thema', 'synth', 'Säge-Lead', { ac: 'horn', acTh: 0.1 }), TR('lead2', 'Violinen', 'rompler', 'Streicher-ROM', { ac: 'violin', acTh: 0.2, vol: 0.4 }),
+        TR('hits', 'Pauke', 'rompler', 'Orchester-Hit', { ac: 'timpani', acTh: 0.1 }), FXT]
+    }),
+    ST('chill', 'Chill-out / Downtempo', G_FILM, [84, 100], {
+      modes: 'both', minScales: ['dorian', 'minor'], majScales: ['major', 'lydian'], swing: [0.06, 0.14], acBias: 0.25, end: 'fade', rueck: 0.2, pre: 0.4,
+      prog: { min: { verse: ['chill2', 'lofiMin'], chorus: ['lofiMin2', 'chill2'], bridge: ['minE'] }, maj: { verse: ['chill1', 'lofi2'], chorus: ['chill3', 'lofi1'], bridge: ['bridgeMaj2'] } },
+      groove: { intro: 'none', verse: 'chill', pre: 'chill', chorus: 'chill', bridge: 'hats', solo: 'chill', outro: 'chill' }, perc: { verse: 'shaker', chorus: 'shaker' },
+      bass: { verse: 'chill', chorus: 'chill', bridge: 'whole', intro: 'whole', outro: 'chill' }, keys: { type: 'comp', verse: 'lofi', chorus: 'jazz2', bridge: 'hold', intro: 'lofi' },
+      arp: { pat: '0213', rate: 2 }, lead: { dens: 0.35, sync: 0.35, center: 72 }, master: { reverb: 0.38, width: 0.75, drive: 0.06, grit: 0.12, tape: 0.5, humanize: 0.6 },
+      tracks: [KIT('Lo-Fi-Kit', { acTh: 0.6 }), TR('perc', 'Shaker', 'drum', 'Lo-Fi-Kit', { vol: 0.3 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_electric', acTh: 0.35 }),
+        TR('keys', 'Keys', 'rompler', 'FM-Glocke', { ac: 'piano', acTh: 0.2 }), TR('arp', 'Arp', 'synth', 'Puls-Arp', { vol: 0.3 }), TR('pad', 'Pad', 'synth', 'Breit-Pad'),
+        TR('lead', 'Lead', 'synth', 'Rechteck-Lead', { ac: 'flute', acTh: 0.3 }), FXT]
+    }),
+    ST('latin', 'Latin (Salsa / Samba)', G_WORLD, [92, 112], {
+      modes: 'both', minScales: ['harmonicMinor', 'minor'], majScales: ['major'], acBias: 0.5, swing: [0, 0.05], stop: 0.5, rueck: 0.3, pre: 0.4, solo: 0.5,
+      prog: { min: { verse: ['latin1', 'latinMin'], chorus: ['and', 'latin1'], bridge: ['minE'] }, maj: { verse: ['latin2', 'disco3'], chorus: ['latin2', 'pop1'], bridge: ['bridgeMaj2'] } },
+      groove: { intro: 'latin', verse: 'latin', pre: 'latin', chorus: 'latinCh', bridge: 'latin', solo: 'latinCh', outro: 'latin' }, perc: { verse: 'clave', chorus: 'conga', bridge: 'clave', solo: 'conga', intro: 'clave', outro: 'clave' },
+      bass: { verse: 'tumbao', chorus: 'tumbao', bridge: 'samba', intro: 'tumbao', outro: 'tumbao' }, keys: { type: 'montuno', verse: 'x', chorus: 'x' },
+      brass: { type: 'stab', verse: 'brassLatin', chorus: 'brassLatin', bridge: 'brassLatin' }, lead: { dens: 0.5, sync: 0.5, center: 70 },
+      master: { drive: 0.06, grit: 0.12, tape: 0.45, humanize: 0.65, width: 0.65 },
+      tracks: [KIT('Break-Kit', { acTh: 0.2 }), TR('perc', 'Clave/Conga', 'drum', 'Hybrid-Kit', { vol: 0.5 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_upright', acTh: 0 }),
+        TR('keys', 'Piano-Montuno', 'rompler', 'Orgel', { ac: 'piano', acTh: 0 }), TR('brass', 'Bläser', 'rompler', 'Blech-Stich', { ac: 'trombone', acTh: 0.1 }),
+        TR('lead', 'Trompete', 'synth', 'Rechteck-Lead', { ac: 'trumpet', acTh: 0 }), TR('lead2', 'Flöte', 'synth', 'Rechteck-Lead', { ac: 'flute', acTh: 0.2, vol: 0.38 }),
+        TR('comp', 'Gitarre', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_nylon', acTh: 0.2, pan: 0.5 }), FXT],
+      comp: { type: 'grip', verse: 'strum8', chorus: 'strum8', bridge: 'strumSlow' }
+    }),
+    ST('jazz', 'Jazz (Swing-Combo)', G_WORLD, [118, 168], {
+      form: 'jazz', feel: 'triplet', modes: 'both', minScales: ['dorian', 'melodicMinor'], majScales: ['major'], acBias: 0.7, oneProg: true, fx: false, rueck: 0, rit: 0.5, stop: 0,
+      prog: { maj: { A: ['jazzA', 'jazzA2'], B: ['jazzB', 'jazzB2'] }, min: { A: ['jazzMinA', 'jazzMinA2'], B: ['jazzMinB'] } },
+      groove: { intro: 'swing', theme: 'swing', solo: 'swingCh', outro: 'swing' }, bass: { intro: 'walk', theme: 'walk', solo: 'walk', outro: 'walk' }, bassReg: [28, 52],
+      keys: { type: 'comp', intro: 'jazz', theme: 'jazz', solo: 'jazz2', outro: 'hold' }, lead: { dens: 0.55, sync: 0.45, center: 70 }, fills: ['trip', 'flam'],
+      master: { drive: 0.04, grit: 0.08, tape: 0.4, humanize: 0.8, pump: 0.05, width: 0.6, reverb: 0.28 },
+      tracks: [KIT('Break-Kit', { acTh: 0 }), TR('bass', 'Kontrabass', 'synth', 'Sub-Bass', { ac: 'bass_upright', acTh: 0 }), TR('keys', 'Klavier', 'rompler', 'Orgel', { ac: 'piano', acTh: 0 }),
+        TR('lead', 'Saxofon', 'synth', 'Rechteck-Lead', { ac: 'sax', acTh: 0 }), TR('lead2', 'Trompete', 'rompler', 'Blech-Stich', { ac: 'trumpet', acTh: 0, vol: 0.42 })]
+    }),
+    ST('folk', 'Folk / Akustik-Ballade', G_WORLD, [70, 100], {
+      modes: 'both', majScales: ['major', 'mixolydian'], minScales: ['minor', 'dorian'], acBias: 0.7, rit: 0.7, fx: false, rueck: 0.25, pre: 0.4, stop: 0.2,
+      prog: { maj: { verse: ['folk1', 'folk3'], chorus: ['folk2', 'pop3'], bridge: ['bridgeMaj'] }, min: { verse: ['folkMin', 'folkMin2'], chorus: ['minF', 'folkMin'], bridge: ['minE'] } },
+      groove: { intro: 'none', verse: 'folk', pre: 'folk', chorus: 'balladCh', bridge: 'folk', solo: 'folk', outro: 'folk' }, perc: { chorus: 'shaker' },
+      bass: { verse: 'ballad', chorus: 'pop', bridge: 'ballad', intro: 'whole', outro: 'ballad' }, comp: { type: 'grip', verse: 'strum8', chorus: 'strum', bridge: 'strumSlow', intro: 'strumSlow', outro: 'strumSlow' },
+      arp: { pat: '0213', rate: 2 }, lead: { dens: 0.45, sync: 0.25, center: 69 }, arr: { verse: { kit: 'v2' }, intro: { kit: 0 } },
+      master: { drive: 0.03, grit: 0.06, tape: 0.45, humanize: 0.75, pump: 0.05, reverb: 0.28 },
+      tracks: [KIT('Break-Kit', { acTh: 0 }), TR('perc', 'Shaker', 'drum', 'Lo-Fi-Kit', { vol: 0.28 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_upright', acTh: 0 }),
+        TR('comp', 'Westerngitarre', 'guitar', 'Akustik-DI', { ac: 'guitar_steel', acTh: 0, pan: -0.45 }), TR('arp', 'Picking', 'guitar', 'Clean-Arpeggio', { ac: 'guitar_nylon', acTh: 0.1, pan: 0.45 }),
+        TR('lead', 'Violine', 'synth', 'Rechteck-Lead', { ac: 'violin', acTh: 0 }), TR('counter', 'Cello', 'rompler', 'Streicher-ROM', { ac: 'cello', acTh: 0 })]
+    }),
+    ST('ballad', 'Piano-Ballade', G_WORLD, [64, 84], {
+      modes: 'both', majScales: ['major'], minScales: ['minor'], acBias: 0.7, rit: 0.8, fx: false, rueck: 0.5, pre: 0.6, stop: 0.3,
+      prog: { maj: { verse: ['ballad2', 'ballad1'], chorus: ['ballad3', 'pop1'], bridge: ['ballad4'], pre: ['preMaj'] }, min: { verse: ['balladMin', 'balladMin2'], chorus: ['minF', 'minE'], bridge: ['minG'] } },
+      groove: { intro: 'none', verse: 'ballad', pre: 'ballad', chorus: 'balladCh', bridge: 'ballad', solo: 'ballad', outro: 'none' },
+      bass: { verse: 'ballad', chorus: 'pop', bridge: 'ballad', intro: 'whole', outro: 'whole' }, keys: { type: 'block', verse: 'arp8', chorus: 'quarters', bridge: 'arp8', intro: 'arp8', outro: 'hold' },
+      lead: { dens: 0.4, sync: 0.25, center: 70 }, arr: { verse: { kit: 'v2', bass: 'v2' }, intro: { kit: 0, bass: 0 }, outro: { kit: 0 } },
+      master: { drive: 0.02, grit: 0.04, tape: 0.35, humanize: 0.65, pump: 0.03, reverb: 0.32 },
+      tracks: [KIT('Break-Kit', { acTh: 0 }), TR('bass', 'Bass', 'synth', 'Sub-Bass', { ac: 'bass_electric', acTh: 0 }), TR('keys', 'Flügel', 'rompler', 'Orgel', { ac: 'piano', acTh: -1, core: true }),
+        TR('lead', 'Melodie', 'synth', 'Rechteck-Lead', { ac: 'clarinet', acTh: 0 }), TR('lead2', 'Violine', 'rompler', 'Streicher-ROM', { ac: 'violin', acTh: 0, vol: 0.38 }),
+        TR('counter', 'Streicher', 'rompler', 'Streicher-ROM', { ac: 'strings_ens', acTh: 0 })]
+    })
+  ];
+  var STYLE_DEFS = {}, STYLES = {};
+  STYLE_LIST.forEach(function (d) { STYLE_DEFS[d.id] = d; STYLES[d.id] = { label: d.label, bpm: d.bpm.slice(), group: d.group }; });
 
-  function buildTrack(ctx, tid, r) {
-    switch (tid) {
-      case 'drums': return buildDrums(ctx, r);
-      case 'bass': return buildBass(ctx, r);
-      case 'riff': return buildRiff(ctx, r);
-      case 'lead': return buildLead(ctx, r);
-      case 'pad': return buildPad(ctx, r);
-      default: return buildVox(ctx, r);
-    }
-  }
-
-  // ---------- Akustische Modelle: idiomatisches Schreiben ----------
+  // ---------- Akustik-Modelle ----------
   var MODELS = {
-    guitar_nylon: { f: 'pluck', range: [40, 83] }, guitar_steel: { f: 'pluck', range: [40, 86] },
-    guitar_electric: { f: 'pluck', range: [40, 88] }, bass_upright: { f: 'pluck', range: [28, 67] },
-    bass_electric: { f: 'pluck', range: [28, 67] }, harp: { f: 'pluck', range: [24, 103] }, piano: { f: 'pluck', range: [21, 108] },
-    violin: { f: 'bow', range: [55, 96] }, viola: { f: 'bow', range: [48, 84] }, cello: { f: 'bow', range: [36, 76] },
-    contrabass: { f: 'bow', range: [28, 60] }, strings_ens: { f: 'bow', range: [28, 96] },
-    trumpet: { f: 'wind', range: [54, 84] }, trombone: { f: 'wind', range: [40, 72] }, horn: { f: 'wind', range: [41, 77] },
+    guitar_nylon: { f: 'pluck', range: [40, 83] }, guitar_steel: { f: 'pluck', range: [40, 86] }, guitar_electric: { f: 'pluck', range: [40, 88] },
+    bass_upright: { f: 'pluck', range: [28, 67] }, bass_electric: { f: 'pluck', range: [28, 67] }, harp: { f: 'pluck', range: [24, 103] }, piano: { f: 'pluck', range: [21, 108] },
+    violin: { f: 'bow', range: [55, 96] }, viola: { f: 'bow', range: [48, 84] }, cello: { f: 'bow', range: [36, 76] }, contrabass: { f: 'bow', range: [28, 60] },
+    strings_ens: { f: 'bow', range: [28, 96] }, trumpet: { f: 'wind', range: [54, 84] }, trombone: { f: 'wind', range: [40, 72] }, horn: { f: 'wind', range: [41, 77] },
     clarinet: { f: 'wind', range: [50, 91] }, sax: { f: 'wind', range: [49, 80] }, flute: { f: 'wind', range: [60, 96] },
-    timpani: { f: 'perc', range: [38, 57] }, marimba: { f: 'perc', range: [45, 96] }, tubular: { f: 'perc', range: [60, 77] },
-    plate: { f: 'perc', range: [36, 84] }, kit: { f: 'perc', range: [0, 5] }
+    timpani: { f: 'perc', range: [38, 57] }, marimba: { f: 'perc', range: [45, 96] }, tubular: { f: 'perc', range: [60, 77] }, plate: { f: 'perc', range: [36, 84] }, kit: { f: 'perc', range: [0, 5] }
   };
-  var ARTS = {
-    bow: ['norm', 'legato', 'stacc', 'pizz', 'trem', 'mute', 'harm'],
-    wind: ['norm', 'legato', 'stacc', 'accent', 'mute', 'trem'],
-    pluck: ['norm', 'legato', 'stacc', 'mute', 'harm', 'slide', 'accent'],
-    perc: ['norm', 'trem', 'accent', 'stacc', 'mute']
-  };
-  var TUNING = [40, 45, 50, 55, 59, 64];
-  var GRIPS = {
-    E: { pow: [0, 2, 2, null, null, null], min: [0, 2, 2, 0, 0, 0], maj: [0, 2, 2, 1, 0, 0], dim: [0, 1, 2, 0, null, null] },
-    A: { pow: [null, 0, 2, 2, null, null], min: [null, 0, 2, 2, 1, 0], maj: [null, 0, 2, 2, 2, 0], dim: [null, 0, 1, 2, 1, null] }
-  };
-
+  var ARTS = { bow: ['norm', 'legato', 'stacc', 'pizz', 'trem', 'mute', 'harm'], wind: ['norm', 'legato', 'stacc', 'accent', 'mute', 'trem'],
+    pluck: ['norm', 'legato', 'stacc', 'mute', 'harm', 'slide', 'accent'], perc: ['norm', 'trem', 'accent', 'stacc', 'mute'] };
+  var AC_PRESET = { piano: 'Konzertflügel', guitar_nylon: 'Nylon-Gitarre', guitar_steel: 'Westerngitarre', guitar_electric: 'Westerngitarre',
+    bass_upright: 'Kontrabass gezupft', bass_electric: 'E-Bass', harp: 'Konzertharfe', violin: 'Violine', viola: 'Violine', cello: 'Cello', contrabass: 'Cello',
+    strings_ens: 'Streicher-Ensemble', trumpet: 'Trompete', trombone: 'Posaune', horn: 'Posaune', clarinet: 'Klarinette', sax: 'Saxofon', flute: 'Querflöte',
+    timpani: 'Pauke', marimba: 'Marimba', tubular: 'Röhrenglocken', plate: 'Metallplatte' };
   function modelInfo(m) {
-    var loc = MODELS[m];
-    var pm = IG.PM && IG.PM.MODELS && IG.PM.MODELS[m];
-    var range = loc.range, arts = ARTS[loc.f];
+    var loc = MODELS[m] || MODELS.piano, pm = IG.PM && IG.PM.MODELS && IG.PM.MODELS[m], range = loc.range, arts = ARTS[loc.f];
     if (pm && pm.range && pm.range.length === 2 && m !== 'kit') range = [Math.max(range[0], pm.range[0]), Math.min(range[1], pm.range[1])];
     if (pm && pm.arts && pm.arts.length) arts = pm.arts;
     return { f: loc.f, range: range, arts: arts };
   }
-  // Spurgrenze ∩ Modellumfang; zu eng -> Modellumfang (max. 2 Oktaven nahe der Spur)
-  function modelRange(tid, m) {
-    if (m === 'kit') return [0, 5];
-    var mr = modelInfo(m).range, tr = RANGE[tid] || [21, 108];
-    var lo = Math.max(tr[0], mr[0]), hi = Math.min(tr[1], mr[1]);
-    if (hi - lo >= 12) return [lo, hi];
-    if (mr[0] >= tr[0]) return [mr[0], Math.min(mr[1], mr[0] + 24)];
-    return [Math.max(mr[0], mr[1] - 24), mr[1]];
-  }
-  function fitIn(n, rg) {
-    if (rg[1] - rg[0] < 11) return clamp(n, rg[0], rg[1]);
-    return fit(n, rg[0], rg[1]);
-  }
-  function aev(step, len, note, v, art) { var e = ev(step, len, note, v); if (art) e.art = art; return e; }
-  function byStep(list) {
-    var g = {};
-    list.forEach(function (e) { (g[e.step] = g[e.step] || []).push(e); });
-    return Object.keys(g).map(Number).sort(function (a, b) { return a - b; }).map(function (s) {
-      return g[s].sort(function (a, b) { return a.note - b.note; });
-    });
-  }
-  function mono(list, pickTop) { // eine Stimme, Überlappungen gekürzt
-    var out = byStep(list).map(function (grp) { var e = pickTop ? grp[grp.length - 1] : grp[0]; return { step: e.step, len: e.len, note: e.note, vel: e.vel, art: e.art }; });
-    for (var i = 0; i + 1 < out.length; i++) out[i].len = Math.max(1, Math.min(out[i].len, out[i + 1].step - out[i].step));
-    return out;
-  }
-  function chordType(ctx, off) {
-    var t = chordIntervals(ctx, off), a = t[1] - t[0], b = t[2] - t[0];
-    if (a === 7 || b === 12) return b === 12 && a === 6 ? 'dim' : 'pow';
-    if (b === 6) return 'dim';
-    return a === 3 ? 'min' : 'maj';
-  }
-  function gripNotes(ctx, off, power) {
-    var pc = ((ctx.root + off) % 12 + 12) % 12;
-    var type = power ? 'pow' : chordType(ctx, off);
-    var fE = ((pc - 4) % 12 + 12) % 12, fA = ((pc - 9) % 12 + 12) % 12;
-    var useE = fE <= 7 || fA > 7, f = useE ? fE : fA, sh = GRIPS[useE ? 'E' : 'A'][type];
-    var out = [];
-    sh.forEach(function (o, i) { if (o !== null) out.push(TUNING[i] + f + o); });
-    return out;
-  }
-  function arc(i, n) { return 0.8 + 0.2 * Math.sin(Math.PI * (i + 0.5) / Math.max(1, n)); }
-  function chordGroups(ctx) {
-    var ch = ctx.chords, g = [], i = 0;
-    while (i < 4) { var j = i; while (j + 1 < 4 && ch[j + 1] === ch[i]) j++; g.push({ step: i * 8, len: (j - i + 1) * 8, off: ch[i] }); i = j + 1; }
-    return g;
-  }
-  function tension(ctx) { return ctx.role === 'B' || ctx.role === 'PEAK' || ctx.role === 'BREAK'; }
-  function quiet(ctx) { return ctx.role === 'INTRO' || ctx.role === 'OUTRO' || (ctx.role === 'BREAK' && ctx.dens < 0.35); }
+  function isWind(m) { return !!(m && MODELS[m] && MODELS[m].f === 'wind'); }
 
-  // Atempause: keine Phrase länger als 24 Schritte (1,5 Takte) ohne Lücke, auch über die Pattern-Schleife
-  function breathe(v) {
-    var out = [], ps = 0, pe = -1;
-    v.forEach(function (e0) {
-      var e = { step: e0.step, len: Math.min(e0.len, 22), note: e0.note, vel: e0.vel, art: e0.art };
-      if (e.step > pe) ps = e.step;
-      else if (e.step + e.len - ps > 24) {
-        var prev = out[out.length - 1];
-        if (prev.len >= 2) { prev.len -= 1; ps = e.step; } else return;
-      }
-      out.push(e); pe = e.step + e.len;
-    });
-    if (out.length > 1 && out[0].step === 0) {
-      var last = out[out.length - 1];
-      if (last.step + last.len >= STEPS) {
-        var fe = out[0].step + out[0].len, k = 1;
-        while (k < out.length && out[k].step <= fe) { fe = Math.max(fe, out[k].step + out[k].len); k++; }
-        var ls = last.step, q = out.length - 2;
-        while (q >= 0 && out[q].step + out[q].len >= ls) { ls = out[q].step; q--; }
-        if ((STEPS - ls) + fe > 24) { if (last.len >= 2) last.len -= 1; else out.pop(); }
-      }
-    }
-    return out;
-  }
-  function phraseArts(v, style, stabs) {
-    var pe = -100;
-    v.forEach(function (e, i) {
-      var start = e.step > pe;
-      var next = v[i + 1], tied = next && next.step === e.step + e.len;
-      if (stabs) e.art = start && e.step - pe >= 8 ? 'accent' : 'stacc';
-      else if (start) e.art = style === 'ambient' ? 'legato' : 'accent';
-      else if (e.len <= 1) e.art = 'stacc';
-      else if (tied || e.len >= 2) e.art = 'legato';
-      pe = e.step + e.len;
-    });
-    return v;
-  }
-  function windWriter(ctx, tid, m, evs, rg, r) {
-    var out = [], stabs = tid === 'stab' || (tid === 'lead' && (ctx.style === 'funk' || ctx.inst.lead === 'orchhit'));
-    var nVoices = tid === 'lead' ? 1 : 3;
-    // Lead-Melodie etwas höher, damit darunter Platz für den Satz bleibt
-    var mrg = tid === 'lead' && rg[1] - rg[0] >= 19 ? [rg[0] + 7, rg[1]] : rg;
-    var groups = byStep(evs.map(function (e) { return { step: e.step, len: e.len, note: fitIn(e.note, mrg), vel: e.vel }; }));
-    for (var vi = 0; vi < nVoices; vi++) {
-      var voice = [];
-      groups.forEach(function (g) {
-        var uniq = []; g.forEach(function (e) { if (!uniq.some(function (u) { return u.note === e.note; })) uniq.push(e); });
-        var e = uniq[uniq.length - 1 - vi];
-        if (e) voice.push({ step: e.step, len: stabs ? Math.min(e.len, 2) : e.len, note: e.note, vel: e.vel });
-      });
-      voice = mono(voice, true);
-      voice = phraseArts(breathe(voice), ctx.style, stabs);
-      out = out.concat(voice);
-    }
-    if (tid === 'lead') { // Bläsersatz: 2. (und 3.) Stimme
-      var mel = out.slice();
-      mel.forEach(function (e) {
-        var adds = [];
-        if (ctx.style === 'march') {
-          if (e.art === 'accent' || e.step % 8 === 0) adds.push(e.note - (r.chance(0.5) ? 5 : 7));
-        } else if (stabs) {
-          var th = inScale(ctx.sc, e.note - 3 - ctx.root) ? 3 : 4;
-          adds.push(e.note - th);
-          var n1 = e.note - th; // zweite Terz darunter (Dreiklang im Satz)
-          if (ctx.dens > 0.5) adds.push(n1 - (inScale(ctx.sc, n1 - 3 - ctx.root) ? 3 : 4));
-        } else if (e.art === 'accent' && r.chance(0.3)) adds.push(e.note - 5);
-        adds.forEach(function (n) { if (n >= rg[0] && n < e.note) out.push({ step: e.step, len: e.len, note: n, vel: e.vel * 0.85, art: e.art }); });
-      });
-    }
-    return out;
-  }
-  function bowWriter(ctx, tid, m, evs, rg, r) {
-    var maxPoly = m === 'strings_ens' ? 4 : 2, out = [];
-    var pizz = quiet(ctx) && tid !== 'bass' && ctx.style !== 'ambient';
-    var pe = -1;
-    byStep(evs.map(function (e) { return { step: e.step, len: e.len, note: fitIn(e.note, rg), vel: e.vel }; })).forEach(function (g, gi, all) {
-      var uniq = []; g.forEach(function (e) { if (!uniq.some(function (u) { return u.note === e.note; })) uniq.push(e); });
-      if (uniq.length > maxPoly) uniq = maxPoly === 2 ? [uniq[0], uniq[uniq.length - 1]] : uniq.slice(uniq.length - maxPoly);
-      var e0 = uniq[0], next = all[gi + 1], art;
-      var prevSame = out.length && out[out.length - 1].note === e0.note;
-      if (pizz) art = 'pizz';
-      else if (e0.len >= 8 && tension(ctx) && r.chance(0.4)) art = 'trem';
-      else if (e0.len <= 1 || (prevSame && e0.len <= 2)) art = 'stacc';
-      else if ((next && next[0].step <= e0.step + e0.len + 1) || e0.step <= pe + 1) art = 'legato';
-      uniq.forEach(function (e) { out.push({ step: e.step, len: pizz ? Math.min(e.len, 2) : e.len, note: e.note, vel: pizz ? e.vel * 0.8 : e.vel, art: art }); });
-      pe = e0.step + e0.len;
-    });
-    return out;
-  }
-  // Ensemble-Pad: weite Lage, Bass + 3 Oberstimmen mit kleinster Bewegung
-  function ensPad(ctx, rg, r) {
-    var out = [], prev = null, v = 0.5 + 0.2 * ctx.dens;
-    var quietMode = quiet(ctx) && r.chance(0.6), trem = tension(ctx) && r.chance(0.35);
-    chordGroups(ctx).forEach(function (g) {
-      var t = chordIntervals(ctx, g.off), pcs = t.map(function (x) { return ((ctx.root + x) % 12 + 12) % 12; });
-      var bass = fitIn(ctx.root + t[0], [rg[0], rg[0] + 11]);
-      var cand = [];
-      for (var n = bass + 7; n <= rg[1]; n++) if (pcs.indexOf(n % 12) >= 0) cand.push(n);
-      var best = null, bestCost = 1e9;
-      for (var a = 0; a < cand.length; a++) for (var b = a + 1; b < cand.length; b++) for (var c = b + 1; c < cand.length; c++) {
-        var x = cand[a], y = cand[b], z = cand[c];
-        if (y - x < 3 || z - y < 3 || z - x < 9) continue;
-        var set = [x % 12, y % 12, z % 12];
-        if (pcs.length > 1 && set.indexOf(pcs[1]) < 0 && pcs[1] !== pcs[2]) continue;
-        var cost = prev ? Math.abs(x - prev[0]) + Math.abs(y - prev[1]) + Math.abs(z - prev[2]) : Math.abs(z - 69) + Math.abs(x - 60);
-        if (cost < bestCost) { bestCost = cost; best = [x, y, z]; }
-      }
-      if (!best) best = cand.slice(-3);
-      prev = best;
-      var notes = [bass].concat(best);
-      if (quietMode) {
-        for (var s = g.step; s < g.step + g.len; s += 4) notes.forEach(function (nn, i) { if (i === 0 || s % 8 === 0) out.push({ step: s, len: 2, note: nn, vel: v * 0.75, art: 'pizz' }); });
-      } else {
-        notes.forEach(function (nn) { out.push({ step: g.step, len: g.len, note: nn, vel: v, art: trem ? 'trem' : 'legato' }); });
-      }
-    });
-    return out;
-  }
-  // Klavier/Harfe/Marimba: Zweihand-Denken
-  function keysWriter(ctx, tid, m, evs, rg, r) {
-    var out = [], v0 = 0.55 + 0.25 * ctx.dens, roll = m === 'marimba';
-    var lhRange = [rg[0], Math.min(rg[1], rg[0] + 11)], rhLo = Math.min(rg[1] - 11, lhRange[1] + 1);
-    function rhChord(off) {
-      return chordIntervals(ctx, off).map(function (x) { return fit(ctx.root + x, rhLo, rhLo + 11); }).sort(function (a, b) { return a - b; });
-    }
-    if (tid === 'pad') {
-      chordGroups(ctx).forEach(function (g, gi) {
-        var lh = fitIn(ctx.root + bassOff(g.off), lhRange), rh = rhChord(g.off);
-        out.push({ step: g.step, len: g.len, note: lh, vel: v0, art: roll ? 'trem' : 'legato' });
-        if (ctx.style === 'funk') { // Comping: synkopische Akkorde
-          [0, 3, 6].forEach(function (o) { if (o < g.len && (o === 0 || r.chance(0.6))) rh.forEach(function (n) { out.push({ step: g.step + o, len: 2, note: n, vel: (o === 0 ? 0.85 : 0.65) + jit(r, 0.04), art: 'stacc' }); }); });
-        } else if (roll) {
-          rh.forEach(function (n) { out.push({ step: g.step, len: g.len, note: n, vel: v0 * 0.8, art: 'trem' }); });
-        } else { // gebrochener Akkord in Achteln mit Velocity-Bogen
-          var fig = m === 'harp' ? rh.concat([rh[0] + 12, rh[1] + 12]) : [rh[0], rh[1], rh[2], rh[1]];
-          var cnt = Math.floor(g.len / 2);
-          for (var i = 0; i < cnt; i++) out.push({ step: g.step + i * 2, len: m === 'harp' ? g.len - i * 2 : 2, note: fig[i % fig.length], vel: v0 * arc(i, cnt), art: m === 'harp' ? null : 'legato' });
-        }
-      });
-      return out;
-    }
-    if (tid === 'riff' || tid === 'bass') { // Stabs: rechte Hand eng, linke Hand Grundton auf Betonungen
-      byStep(evs).forEach(function (g) {
-        var e = g[0], off = chordAt(ctx, e.step), rh = rhChord(off), acc = e.vel >= 0.8 || e.step % 8 === 0;
-        var art = e.len <= 2 ? 'stacc' : 'legato';
-        if (tid === 'riff') rh.forEach(function (n) { out.push({ step: e.step, len: e.len, note: n, vel: e.vel, art: art }); });
-        if (acc || tid === 'bass') out.push({ step: e.step, len: e.len, note: fitIn(ctx.root + bassOff(off), lhRange), vel: Math.min(1, e.vel + 0.05), art: tid === 'bass' ? null : art });
-      });
-      return out;
-    }
-    // Lead: Melodie rechts, linke Hand gebrochene Akkordtöne an Akkordwechseln
-    var mel = mono(evs, true), melLo = Math.min(rg[1] - 12, rg[0] + 7);
-    mel.forEach(function (e, i) {
-      out.push({ step: e.step, len: e.len, note: fitIn(e.note, [melLo, rg[1]]), vel: e.vel * arc(i, mel.length), art: roll && e.len >= 4 ? 'trem' : (e.len >= 3 ? 'legato' : null) });
-    });
-    chordGroups(ctx).forEach(function (g) {
-      var t = chordIntervals(ctx, g.off), lh = [t[0], t[2], t[0] + 12].map(function (x) { return fitIn(ctx.root + x, lhRange); });
-      var stepW = m === 'harp' ? 1 : 2;
-      lh.forEach(function (n, i) { out.push({ step: g.step + i * stepW, len: Math.max(1, g.len - i * stepW), note: n, vel: 0.45 + 0.1 * (2 - i), art: roll ? null : 'legato' }); });
-    });
-    return out;
-  }
-  function guitarWriter(ctx, tid, m, evs, rg, r) {
-    var out = [], electric = m !== 'guitar_nylon';
-    if (tid === 'pad') { // Anschlagmuster Ab/Auf in Achteln
-      chordGroups(ctx).forEach(function (g) {
-        var grip = gripNotes(ctx, g.off, ctx.power).filter(function (n) { return n <= rg[1]; });
-        for (var s = g.step; s < g.step + g.len; s += 2) {
-          var down = s % 4 === 0, use = down ? grip : grip.slice(-3);
-          if (!down && r.chance(0.3)) continue;
-          use.forEach(function (n) { out.push({ step: s, len: 2, note: n, vel: (down ? 0.75 : 0.55) + jit(r, 0.04), art: null }); });
-        }
-      });
-      return out;
-    }
-    if (tid === 'lead') {
-      var mel = mono(evs, true), prev = null;
-      mel.forEach(function (e) {
-        var n = fitIn(e.note, rg), art = null;
-        if (prev && Math.abs(n - prev.note) >= 3 && prev.step + prev.len === e.step && r.chance(0.2)) art = 'slide';
-        else if (e.len >= 4 && r.chance(0.06)) art = 'harm';
-        else if (e.len <= 1 && electric) art = 'mute';
-        var o = { step: e.step, len: e.len, note: n, vel: e.vel, art: art }; out.push(o); prev = o;
-      });
-      return out;
-    }
-    byStep(evs).forEach(function (g) {
-      var e = g[g.length - 1], s = g[0].step, down = s % 2 === 0;
-      if (g.length >= 2) { // Griff statt freier Akkordtöne
-        var grip = gripNotes(ctx, chordAt(ctx, s), ctx.power || (g.length === 3 && g[1].note - g[0].note === 7)).filter(function (n) { return n <= rg[1]; });
-        var acc = e.vel >= 0.8;
-        var use = down ? (acc ? grip : grip.slice(0, Math.min(4, grip.length))) : grip.slice(-3);
-        if (g.length === 2 && !acc) use = grip.slice(-2);
-        use.forEach(function (n) { out.push({ step: s, len: g[0].len, note: n, vel: (down ? 1 : 0.82) * e.vel, art: !acc && e.vel < 0.5 && electric ? 'mute' : (acc && g[0].len <= 2 ? 'accent' : null) }); });
-      } else {
-        var art = (g[0].len <= 1 && g[0].vel < 0.85) ? (electric ? 'mute' : 'stacc') : (g[0].len >= 4 && r.chance(0.06) ? 'harm' : null);
-        out.push({ step: s, len: g[0].len, note: Math.max(40, fitIn(g[0].note, rg)), vel: g[0].vel * (down ? 1 : 0.85), art: art });
-      }
-    });
-    return out;
-  }
-  function bassWriter(ctx, tid, m, evs, rg, r) {
-    var out = [], prev = null;
-    mono(evs, false).forEach(function (e) {
-      var n = fitIn(e.note, rg), art = null;
-      if (e.vel >= 0.97 && e.len <= 1) art = 'accent';
-      else if (e.vel < 0.35) art = 'mute';
-      else if (prev && Math.abs(n - prev.note) >= 5 && prev.step + prev.len === e.step && e.len >= 2 && r.chance(0.25)) art = 'slide';
-      else if (e.len >= 4 && (ctx.role === 'BREAK' || ctx.role === 'INTRO') && r.chance(0.05)) art = 'harm';
-      else if (m === 'bass_upright' && e.len <= 1) art = 'stacc';
-      var o = { step: e.step, len: e.len, note: n, vel: e.vel, art: art }; out.push(o); prev = o;
-    });
-    return out;
-  }
-  // Pauke/Röhrenglocken/Platte: Tonika/Quinte auf Schwerpunkten, Wirbel als trem
-  function percWriter(ctx, tid, m, evs, rg, r) {
-    var out = [];
-    var tonic = fitIn(ctx.root, rg), fifth = fitIn(ctx.root + 7, rg);
-    if (m === 'timpani' && fifth > tonic && fifth - 12 >= rg[0]) fifth -= 12;
-    if (m === 'plate') {
-      byStep(evs).forEach(function (g) { var e = g[g.length - 1]; if (e.vel >= 0.8 || e.step % 16 === 0) out.push({ step: e.step, len: 2, note: fitIn(e.note, rg), vel: e.vel, art: 'accent' }); });
-      return out;
-    }
-    var roll = ctx.fill || ctx.role === 'BREAK' || (ctx.role === 'PEAK' && r.chance(0.3));
-    var beats = m === 'tubular' ? [0, 16] : [0, 8, 16, 24];
-    if (m === 'tubular' && ctx.role === 'PEAK') beats = [0, 8, 16, 24];
-    beats.forEach(function (s) {
-      if (roll && s >= 24) return;
-      var n = chordAt(ctx, s) === 0 ? tonic : fifth, len = m === 'tubular' ? 16 : 4;
-      if (m === 'tubular' && beats.length === 4) len = 8;
-      out.push({ step: s, len: len, note: n, vel: s % 16 === 0 ? 0.95 : 0.75, art: s === 0 ? 'accent' : null });
-    });
-    if (m === 'timpani' && ctx.dens > 0.6 && !quiet(ctx)) [6, 22].forEach(function (s) { out.push({ step: s, len: 2, note: tonic, vel: 0.6, art: 'stacc' }); });
-    if (roll) out.push({ step: 24, len: 8, note: tonic, vel: 0.85, art: 'trem' });
-    if (quiet(ctx)) out = out.filter(function (e) { return e.step % 16 === 0; });
-    return out;
-  }
-  function kitWriter(ctx, evs) {
-    return byStep(evs).map(function (g) { var s = g[0].step; return { step: s, len: 1, note: s % 8 === 0 ? 0 : (s % 8 === 4 ? 1 : 2), vel: g[0].vel, art: null }; });
-  }
-  function idiom(ctx, tid, m, evs, r) {
-    var info = modelInfo(m), rg = modelRange(tid, m), res;
-    if (m === 'kit') res = kitWriter(ctx, evs);
-    else if (m === 'strings_ens' && tid === 'pad') res = ensPad(ctx, rg, r);
-    else if (info.f === 'bow') res = bowWriter(ctx, tid, m, evs, rg, r);
-    else if (info.f === 'wind') res = windWriter(ctx, tid, m, evs, rg, r);
-    else if (m === 'piano' || m === 'harp' || m === 'marimba') res = keysWriter(ctx, tid, m, evs, rg, r);
-    else if (m === 'bass_upright' || m === 'bass_electric') res = bassWriter(ctx, tid, m, evs, rg, r);
-    else if (info.f === 'pluck') res = guitarWriter(ctx, tid, m, evs, rg, r);
-    else res = percWriter(ctx, tid, m, evs, rg, r);
-    // Abschluss: Umfang, gültige Spielweisen, Dubletten
-    var seen = {}, out = [];
-    res.forEach(function (e) {
-      if (e.step < 0 || e.step >= STEPS) return;
-      var n = fitIn(Math.round(e.note), rg), k = e.step + ':' + n;
-      var art = e.art && e.art !== 'norm' && info.arts.indexOf(e.art) >= 0 ? e.art : null;
-      var o = aev(e.step, e.len, n, e.vel, art);
-      if (seen[k]) { if (o.vel > seen[k].vel) { seen[k].vel = o.vel; } return; }
-      seen[k] = o; out.push(o);
-    });
-    return out.sort(function (a, b) { return a.step - b.step || a.note - b.note; });
-  }
-
-  // =====================================================================
-  // v2: DAW-Songmodell (Formplan, Spuren mit Rollen, Clips, Pool, Automation, Szenen)
-  // =====================================================================
-  var SPB = 16;
-  function r4(x) { return Math.round(x * 10000) / 10000; }
-  function mixO(a, b) { var o = {}, k; for (k in a) o[k] = a[k]; for (k in b) o[k] = b[k]; return o; }
-
-  // Formteil-Buchstaben: I Intro, U Aufbau, A/B Hauptteile, H Halftime, X Break, S Solo, P Finale, O Outro
-  var PART_ROLE = { I: 'INTRO', U: 'A', A: 'A', B: 'B', H: 'B', X: 'BREAK', S: 'A', P: 'PEAK', O: 'OUTRO' };
-  var LABEL_PART = { 'Intro': 'I', 'Aufbau': 'U', 'Wiederaufbau': 'U', 'Haupt A': 'A', 'Haupt B': 'B', 'Halftime': 'H',
-    'Break': 'X', 'Stille': 'X', 'Stopp': 'X', 'Solo': 'S', 'Finale': 'P', 'Höhepunkt': 'P', 'Outro': 'O' };
-  var KIND_PART = { intro: 'I', build: 'U', main: 'A', 'break': 'X', solo: 'S', peak: 'P', outro: 'O' };
-  var ROLE_COLOR = { drums: '#d0564b', perc: '#c47a3c', bass: '#3f7fd6', riff: '#d6a23f', lead: '#4fae6c', pad: '#8b67c8', vox: '#c4609a', fx: '#4fb0b0' };
-  var ROLE_GEN = { drums: 'kit', perc: 'perc', bass: 'bass', riff: 'riffL', lead: 'lead', pad: 'pad', vox: 'vox', fx: 'fx' };
-  var AC_PRESET = { piano: 'Konzertflügel', guitar_nylon: 'Nylon-Gitarre', guitar_steel: 'Westerngitarre', guitar_electric: 'Westerngitarre',
-    bass_upright: 'Kontrabass gezupft', bass_electric: 'E-Bass', harp: 'Konzertharfe', violin: 'Violine', viola: 'Violine', cello: 'Cello',
-    contrabass: 'Cello', strings_ens: 'Streicher-Ensemble', trumpet: 'Trompete', trombone: 'Posaune', horn: 'Posaune', clarinet: 'Klarinette',
-    sax: 'Saxofon', flute: 'Querflöte', timpani: 'Pauke', marimba: 'Marimba', tubular: 'Röhrenglocken', plate: 'Metallplatte' };
-  var AC_NAME = { piano: 'Klavier', harp: 'Harfe', marimba: 'Marimba', tubular: 'Röhrenglocken', cello: 'Cello', contrabass: 'Kontrabass' };
-
-  // Aktive Spuren je Formteil (Reihenfolge = Einsatzfolge in Intro/Aufbau, Ausstiegsfolge im Outro); null = alle
-  var LAYERS = {
-    march: { I: ['pad', 'strings', 'perc', 'kit', 'timp'], U: ['kit', 'perc', 'bass', 'riffL', 'pad', 'riffR', 'timp', 'strings'],
-      A: ['kit', 'perc', 'bass', 'riffL', 'riffR', 'lead', 'pad', 'strings'], B: ['kit', 'perc', 'bass', 'riffL', 'riffR', 'stabs', 'lead', 'pad', 'strings', 'timp'],
-      H: ['kit', 'bass', 'riffL', 'riffR', 'pad', 'strings', 'stabs'], X: ['pad', 'strings', 'lead', 'perc', 'timp'],
-      S: ['kit', 'perc', 'bass', 'riffL', 'riffR', 'pad', 'lead'], P: null, O: ['pad', 'strings', 'kit', 'perc', 'bass', 'riffL', 'riffR', 'timp'] },
-    techno: { I: ['kit', 'perc', 'bass', 'pad'], U: ['kit', 'perc', 'bass', 'acid', 'stab', 'pad'], A: ['kit', 'perc', 'bass', 'stab', 'arp', 'pad'],
-      B: ['kit', 'perc', 'bass', 'acid', 'stab', 'arp', 'pad', 'keys', 'strings'], H: ['kit', 'bass', 'stab', 'pad', 'keys'],
-      X: ['pad', 'strings', 'arp', 'keys'], S: ['kit', 'perc', 'bass', 'acid', 'pad'], P: null, O: ['kit', 'perc', 'bass', 'pad', 'arp'] },
-    funk: { I: ['kit', 'bass', 'keys', 'perc'], U: ['kit', 'perc', 'bass', 'clav', 'keys'], A: ['kit', 'perc', 'bass', 'clav', 'gtr', 'keys', 'hit'],
-      B: ['kit', 'perc', 'bass', 'clav', 'gtr', 'stabs', 'strings', 'keys'], H: ['kit', 'bass', 'keys', 'strings', 'stabs'], X: ['kit', 'perc'],
-      S: ['kit', 'perc', 'bass', 'gtr', 'strings', 'keys'], P: null, O: ['kit', 'bass', 'keys', 'strings', 'clav'] },
-    ambient: { I: ['pad', 'drone', 'strings'], U: ['pad', 'drone', 'bass', 'bell', 'perc'], A: ['pad', 'drone', 'bass', 'bell', 'perc', 'kit', 'strings'],
-      B: ['pad', 'drone', 'bass', 'bell', 'flute', 'strings', 'kit', 'perc'], H: ['drone', 'pad', 'flute', 'strings'], X: ['drone', 'pad', 'flute', 'strings'],
-      S: ['pad', 'drone', 'bass', 'flute', 'kit'], P: null, O: ['pad', 'drone', 'strings', 'bell'] }
-  };
-  var SOLO_GEN = { march: 'lead', techno: 'acid', funk: 'keys', ambient: 'flute' };
-  var CLIP_PREFS = { kit: [4, 8, 4, 2], perc: [4, 8, 2], bass: [4, 8, 4, 2], riffL: [4, 2, 8], riffR: [4, 8, 2], acid: [4, 2, 8], stab: [2, 4, 4],
-    clav: [4, 2, 8], gtr: [4, 8, 2], lead: [2, 4, 6, 3], hit: [2, 4], stabs: [2, 4, 1], arp: [4, 8, 2], bell: [4, 6, 8, 2], flute: [4, 6, 3],
-    pad: [8, 4, 6], strings: [8, 4, 6], keys: [4, 8, 2], drone: [8, 6, 4], timp: [4, 2, 1] };
-  var OPS = { kit: ['ghost', 'omit', 'shift'], perc: ['ghost', 'omit'], bass: ['ghost', 'omit', 'octave', 'shift'], riffL: ['omit', 'shift', 'ghost'],
-    riffR: ['omit', 'shift', 'ghost'], acid: ['octave', 'shift', 'seq', 'omit'], stab: ['omit', 'shift'], clav: ['omit', 'shift', 'ghost'],
-    gtr: ['omit', 'ghost'], lead: ['seq', 'answer', 'octave', 'omit', 'shift'], bell: ['seq', 'answer', 'omit'], flute: ['seq', 'answer'],
-    hit: ['omit', 'shift', 'octave'], stabs: ['omit', 'shift', 'seq'], arp: ['octave', 'seq', 'omit'], keys: ['shift', 'omit'], timp: ['omit'],
-    pad: [], strings: [], drone: [] };
-  var LEADLIKE = ['lead', 'bell', 'flute', 'hit', 'stabs', 'arp'];
-
-  // ---------- Geräte-Hilfen ----------
+  // ---------- Geräte-/FX-Helfer ----------
   function devSchema(dev) { return IG.Devices && IG.Devices.TYPES && IG.Devices.TYPES[dev] ? IG.Devices.TYPES[dev].params : null; }
   function presetName(dev, name) {
     var P = IG.Devices && IG.Devices.PRESETS && IG.Devices.PRESETS[dev];
     if (!P || P[name]) return name;
     var ks = Object.keys(P); return ks.length ? ks[0] : name;
   }
-  function cleanParams(dev, params) { // nur existierende Parameter-ids
+  function presetObj(dev, name) { return IG.Devices && IG.Devices.PRESETS && IG.Devices.PRESETS[dev] && IG.Devices.PRESETS[dev][name]; }
+  function cleanParams(dev, params) {
     var sch = devSchema(dev); if (!sch) return params;
     var ids = {}; sch.forEach(function (p) { ids[p.id] = p; });
-    var out = {};
-    for (var k in params) if (ids[k]) out[k] = params[k];
+    var out = {}; for (var k in params) if (ids[k]) out[k] = params[k];
     return out;
   }
-  // Normierter Wert (0..1) eines Parameters nach Schema (lin/log)
   function normParam(dev, preset, params, id, fallback) {
     var sch = devSchema(dev); if (!sch) return fallback;
     var p = null; sch.forEach(function (q) { if (q.id === id) p = q; });
     if (!p || p.type !== 'range') return fallback;
-    var pre = IG.Devices.PRESETS && IG.Devices.PRESETS[dev] && IG.Devices.PRESETS[dev][preset];
+    var pre = presetObj(dev, preset);
     var v = params && params[id] !== undefined ? params[id] : (pre && pre.params && pre.params[id] !== undefined ? pre.params[id] : p.def);
     if (typeof v !== 'number') return fallback;
     if (p.curve === 'log' && p.min > 0) return clamp(Math.log(v / p.min) / Math.log(p.max / p.min), 0, 1);
@@ -1048,732 +668,861 @@ window.IG = window.IG || {};
         var ids = {}; IG.FX.TYPES[f.type].params.forEach(function (p) { ids[p.id] = 1; });
         for (var k in f.params) if (ids[k]) pr[k] = f.params[k];
       } else pr = mixO({}, f.params);
-      return { type: f.type, on: true, params: pr };
+      return { type: f.type, on: f.on !== false, params: pr };
     });
   }
 
-  // ---------- Spurplan ----------
-  var FX_SYNTH = { 'noise.level': 0.75, 'osc1.level': 0.35, 'osc2.level': 0.2, 'filter.type': 'bp', 'filter.cutoff': 900, 'filter.reso': 0.55,
-    'aenv.a': 600, 'aenv.r': 2500, 'lfo.filter': 0.1 };
-  var FX_RACK = [{ type: 'filter', params: { type: 'bp', cutoff: 1200, reso: 0.5, 'lfo.depth': 0.15 } }, { type: 'reverb', params: { type: 'halle', size: 2.2, mix: 0.45 } }];
-  var DELAY_RACK = [{ type: 'delay', params: { feedback: 0.35, mix: 0.22 } }];
-
-  function planTracks(style, ac, darkness, r) {
+  // ---------- Formplan ----------
+  var TYPE_INFO = { intro: ['intro', 'Intro'], verse: ['main', 'Strophe'], pre: ['build', 'Pre-Chorus'], chorus: ['peak', 'Refrain'], bridge: ['break', 'Bridge'],
+    solo: ['solo', 'Solo'], brk: ['break', 'Break'], outro: ['outro', 'Outro'], build: ['build', 'Aufbau'], drop: ['peak', 'Drop'], breakdown: ['break', 'Breakdown'],
+    theme: ['main', 'Thema'], chorus12: ['main', 'Chorus'], climax: ['peak', 'Höhepunkt'] };
+  var TYPE_MAT = { intro: 'intro', verse: 'verse', pre: 'pre', chorus: 'chorus', bridge: 'bridge', solo: 'solo', brk: 'bridge', outro: 'outro', build: 'pre', drop: 'chorus',
+    breakdown: 'bridge', theme: 'chorus', chorus12: 'chorus', climax: 'chorus' };
+  var HOOK_TYPES = ['chorus', 'drop', 'climax', 'theme', 'chorus12'];
+  var DYN = { intro: 0.8, verse: 0.82, pre: 0.88, chorus: 0.97, bridge: 0.84, solo: 0.92, brk: 0.78, outro: 0.8, build: 0.82, drop: 1, breakdown: 0.76, theme: 0.9, chorus12: 0.9, climax: 1 };
+  function planForm(def, bpm, r) {
     var L = [];
-    function th(base) { var x = r(); return ac > 0 && ac >= base + x * 0.2; }
-    function add(gen, name, role, kind, device, preset, o) {
-      o = o || {};
-      L.push({ gen: gen, name: name, role: role, kind: kind, device: device, preset: presetName(device, preset),
-        params: cleanParams(device, o.params || {}), fx: fxOk(o.fx || []), volume: o.vol != null ? o.vol : 0.7, pan: o.pan || 0,
-        sends: { hall: o.hall != null ? o.hall : 0.15, echo: o.echo || 0 }, group: o.group || null, model: o.model || null });
+    function A(type, bars) { L.push({ type: type, bars: bars }); }
+    var f = def.form, hasPre = r.chance(def.pre), mid = r.chance(def.solo) ? 'solo' : 'bridge';
+    if (f === 'song') {
+      A('intro', r.pick([4, 8])); A('verse', r.pick([8, 16])); if (hasPre) A('pre', 4); A('chorus', 8); A('verse', 8); if (hasPre) A('pre', 4); A('chorus', 8);
+      A(mid, 8); if (r.chance(0.35)) A('brk', r.pick([2, 4])); A('chorus', r.pick([8, 16])); A('outro', r.pick([4, 8]));
+    } else if (f === 'loop') {
+      A('intro', 4); A('verse', 16); A('chorus', 8); A('verse', 16); A('chorus', 8); A('bridge', 8); A('chorus', 8); A('outro', 4);
+    } else if (f === 'edm') {
+      A('intro', 16); A('build', 8); A('drop', 16); A('breakdown', r.pick([8, 16])); A('build', 8); A('drop', 16); A('outro', r.pick([8, 16]));
+    } else if (f === 'jazz') {
+      A('intro', 4); A('theme', 16); A('solo', 16); A('solo', 16); A('theme', 16); A('outro', 4);
+    } else if (f === 'blues') {
+      A('intro', 4); A('chorus12', 12); A('chorus12', 12); A('solo', 12); A('chorus12', 12); A('outro', 4);
+    } else if (f === 'trailer') {
+      A('intro', 8); A('verse', 8); A('build', 8); A('climax', 16); A('brk', 4); A('climax', 16); A('outro', 4);
+    } else {
+      A('intro', 8); A('verse', 16); A('chorus', 16); A('breakdown', 8); A('chorus', 16); A('outro', 8);
     }
-    function acAdd(gen, name, role, model, o) {
-      o = o || {}; o.params = mixO({ model: model }, o.params || {}); o.model = model;
-      add(gen, name, role, 'notes', 'acoustic', AC_PRESET[model], o);
+    function dur() { var b = 0; L.forEach(function (s) { b += s.bars; }); return b * 240 / bpm; }
+    var lo = 160, hi = 250, g = 0;
+    function idxOf(type, from) { for (var i = from || 0; i < L.length; i++) if (L[i].type === type) return i; return -1; }
+    function lastIdx(type) { for (var i = L.length - 1; i >= 0; i--) if (L[i].type === type) return i; return -1; }
+    while (dur() < lo && g++ < 40) {
+      var done = false;
+      if (f === 'song' || f === 'loop') {
+        var v = L.filter(function (s) { return s.type === 'verse' && s.bars < 16; })[0];
+        var lc = L[lastIdx('chorus')];
+        if (v) { v.bars = 16; done = true; }
+        else if (lc && lc.bars < 16) { lc.bars = 16; done = true; }
+        else if (L[0].bars < 8) { L[0].bars = 8; done = true; }
+        else if (f === 'song' && (idxOf('solo') < 0 || idxOf('bridge') < 0)) { L.splice(lastIdx('chorus'), 0, { type: idxOf('solo') < 0 ? 'solo' : 'bridge', bars: 8 }); done = true; }
+        else if (f === 'loop' && g < 20) { L.splice(lastIdx('chorus'), 0, { type: 'verse', bars: 8 }, { type: 'chorus', bars: 8 }); done = true; }
+        else if (g < 20) { L.splice(lastIdx('chorus'), 0, { type: 'chorus', bars: 8 }); done = true; }
+      } else if (f === 'edm') {
+        var bd = L.filter(function (s) { return s.type === 'breakdown' && s.bars < 16; })[0];
+        if (bd) { bd.bars = 16; done = true; }
+        else if (L[L.length - 1].bars < 16) { L[L.length - 1].bars = 16; done = true; }
+        else { var at = lastIdx('drop') + 1; L.splice(at, 0, { type: 'breakdown', bars: 8 }, { type: 'build', bars: 8 }, { type: 'drop', bars: 16 }); done = true; }
+      } else if (f === 'jazz') { L.splice(lastIdx('theme'), 0, { type: 'solo', bars: 16 }); done = true; }
+      else if (f === 'blues') { L.splice(lastIdx('chorus12'), 0, { type: L.filter(function (s) { return s.type === 'solo'; }).length < 2 ? 'solo' : 'chorus12', bars: 12 }); done = true; }
+      else if (f === 'trailer') { L.splice(idxOf('climax'), 0, { type: 'build', bars: 8 }); done = true; }
+      else { L.splice(lastIdx('chorus'), 0, { type: 'verse', bars: 16 }); done = true; }
+      if (!done) break;
     }
-    function fxT() { add('fx', 'FX', 'fx', 'notes', 'synth', 'Drohne', { vol: 0.45, hall: 0.5, echo: 0.3, params: FX_SYNTH, fx: FX_RACK }); }
-    if (style === 'march') {
-      add('kit', 'Drums', 'drums', 'drums', 'drum', 'Industrial-Kit', { vol: 0.9, hall: 0.08, group: 'D' });
-      add('perc', 'Metall', 'perc', 'drums', 'drum', 'Schrottplatz', { vol: 0.55, pan: -0.25, hall: 0.22, group: 'D' });
-      if (th(0.45)) acAdd('timp', 'Pauke', 'lead', 'timpani', { vol: 0.62, pan: 0.15, hall: 0.3, group: 'D' });
-      add('bass', 'Bass', 'bass', 'notes', 'synth', 'Knurr-Bass', { vol: 0.8, hall: 0.04 });
-      add('riffL', 'Rhythmusgitarre L', 'riff', 'notes', 'guitar', 'Industrial-Wand', { vol: 0.66, pan: -0.75, hall: 0.1, group: 'G' });
-      add('riffR', 'Rhythmusgitarre R', 'riff', 'notes', 'guitar', 'Industrial-Wand', { vol: 0.64, pan: 0.75, hall: 0.1, group: 'G',
-        params: { 'pu.pos': 'beide', 'amp.mid': -6, 'dbl.amount': 0.6 } });
-      if (r.chance(0.2 + 0.3 * darkness)) add('lead', 'Lead', 'lead', 'notes', 'rompler', 'Orchester-Hit', { vol: 0.5, pan: 0.1, hall: 0.3, echo: 0.15 });
-      else add('lead', 'Lead', 'lead', 'notes', 'synth', 'Säge-Lead', { vol: 0.56, pan: 0.1, hall: 0.25, echo: 0.2, fx: DELAY_RACK });
-      add('pad', 'Chor', 'pad', 'notes', 'rompler', 'Chor-Aah', { vol: 0.44, hall: 0.4 });
-      var bm = r.pick(['trumpet', 'horn', 'trombone', 'trumpet']);
-      if (th(0.1)) acAdd('stabs', 'Bläser', 'lead', bm, { vol: 0.55, pan: 0.3, hall: 0.3 });
-      else add('stabs', 'Bläser', 'lead', 'notes', 'rompler', 'Blech-Stich', { vol: 0.48, pan: 0.3, hall: 0.25 });
-      var sm = r.pick(['strings_ens', 'strings_ens', 'cello']), sOn = r.chance(0.5);
-      if (th(0.25)) acAdd('strings', 'Streicher', 'pad', sm, { vol: 0.5, pan: -0.3, hall: 0.35 });
-      else if (sOn) add('strings', 'Streicher', 'pad', 'notes', 'rompler', 'Streicher-ROM', { vol: 0.38, pan: -0.3, hall: 0.35 });
-      add('vox', 'Vox', 'vox', 'notes', 'vox', r.pick(['Kommando', 'Tiefer Wächter']), { vol: 0.58, hall: 0.3, echo: 0.25 });
-      fxT();
-    } else if (style === 'techno') {
-      add('kit', 'Drums', 'drums', 'drums', 'drum', 'Techno-Kit', { vol: 0.92, hall: 0.05, group: 'D' });
-      add('perc', 'Perkussion', 'perc', 'drums', 'drum', 'Hybrid-Kit', { vol: 0.5, pan: 0.2, hall: 0.2, echo: 0.15, group: 'D' });
-      add('bass', 'Bass', 'bass', 'notes', 'synth', 'EBM-Bass', { vol: 0.8, hall: 0.03 });
-      add('acid', 'Acid', 'riff', 'notes', 'synth', 'Acid-Linie', { vol: 0.5, pan: -0.2, hall: 0.12, echo: 0.2 });
-      add('stab', 'Stab', 'riff', 'notes', 'synth', 'Stab', { vol: 0.48, pan: 0.25, hall: 0.3, echo: 0.1 });
-      add('arp', 'Arp', 'lead', 'notes', 'synth', r.pick(['Puls-Arp', 'Rechteck-Lead']), { vol: 0.42, pan: -0.35, hall: 0.25, echo: 0.35 });
-      add('pad', 'Pad', 'pad', 'notes', 'synth', 'Dunkel-Pad', { vol: 0.4, hall: 0.45 });
-      if (th(0.3)) acAdd('strings', 'Streicher', 'pad', 'strings_ens', { vol: 0.42, pan: 0.3, hall: 0.4 });
-      if (th(0.5)) acAdd('keys', 'Klavier', 'riff', 'piano', { vol: 0.45, pan: 0.3, hall: 0.35, echo: 0.1 });
-      add('vox', 'Vox', 'vox', 'notes', 'vox', r.pick(['Kommando', 'Kaputter Lautsprecher']), { vol: 0.52, hall: 0.3, echo: 0.35 });
-      fxT();
-    } else if (style === 'funk') {
-      add('kit', 'Drums', 'drums', 'drums', 'drum', ac > 0.7 ? 'Akustik-Kit' : 'Break-Kit', { vol: 0.88, hall: 0.1, group: 'D' });
-      add('perc', 'Perkussion', 'perc', 'drums', 'drum', 'Lo-Fi-Kit', { vol: 0.42, pan: -0.3, hall: 0.15, group: 'D' });
-      var bmod = r.pick(['bass_electric', 'bass_electric', 'bass_upright']);
-      if (th(0.25)) acAdd('bass', 'Bass', 'bass', bmod, { vol: 0.82, hall: 0.05 });
-      else add('bass', 'Bass', 'bass', 'notes', 'rompler', 'Slap-Bass', { vol: 0.82, hall: 0.05 });
-      add('clav', 'Clavinet', 'riff', 'notes', 'rompler', 'Clavi-Funk', { vol: 0.48, pan: -0.4, hall: 0.12, group: 'G' });
-      if (th(0.4)) acAdd('gtr', 'Gitarre', 'riff', 'guitar_electric', { vol: 0.45, pan: 0.45, hall: 0.15, group: 'G' });
-      else add('gtr', 'Gitarre', 'riff', 'notes', 'guitar', 'Clean-Arpeggio', { vol: 0.42, pan: 0.45, hall: 0.15, group: 'G' });
-      var hm = r.pick(['trumpet', 'sax']);
-      if (th(0.15)) acAdd('stabs', 'Bläser', 'lead', hm, { vol: 0.52, pan: 0.2, hall: 0.25 });
-      else add('stabs', 'Bläser', 'lead', 'notes', 'rompler', 'Blech-Stich', { vol: 0.48, pan: 0.2, hall: 0.25 });
-      add('hit', 'Orchester-Hit', 'lead', 'notes', 'rompler', 'Orchester-Hit', { vol: 0.42, pan: -0.1, hall: 0.35, echo: 0.1 });
-      if (th(0.3)) acAdd('keys', 'Keys', 'pad', 'piano', { vol: 0.46, pan: -0.15, hall: 0.25 });
-      else add('keys', 'Keys', 'pad', 'notes', 'rompler', 'Orgel', { vol: 0.42, pan: -0.15, hall: 0.2 });
-      if (th(0.55)) acAdd('strings', 'Streicher', 'pad', 'strings_ens', { vol: 0.4, pan: 0.3, hall: 0.4 });
-      else add('strings', 'Streicher', 'pad', 'notes', 'rompler', 'Streicher-ROM', { vol: 0.36, pan: 0.3, hall: 0.4 });
-      add('vox', 'Vox', 'vox', 'notes', 'vox', 'Funk-Roboter', { vol: 0.55, hall: 0.2, echo: 0.3 });
-      fxT();
-    } else { // ambient
-      add('kit', 'Drums', 'drums', 'drums', 'drum', ac > 0.7 ? 'Akustik-Kit' : 'Ambient-Kit', { vol: 0.58, hall: 0.45, group: 'D' });
-      add('perc', 'Metall', 'perc', 'drums', 'drum', 'Ambient-Kit', { vol: 0.36, pan: 0.3, hall: 0.6, echo: 0.3, group: 'D', params: { 'perc.tune': -5 } });
-      var lm = r.pick(['cello', 'contrabass']);
-      if (th(0.4)) acAdd('bass', AC_NAME[lm], 'bass', lm, { vol: 0.62, hall: 0.3 });
-      else add('bass', 'Sub', 'bass', 'notes', 'synth', 'Sub-Bass', { vol: 0.72, hall: 0.05 });
-      add('drone', 'Drohne', 'riff', 'notes', 'synth', 'Drohne', { vol: 0.5, hall: 0.5, echo: 0.2 });
-      var gm = r.pick(['piano', 'harp', 'marimba', 'tubular']);
-      if (th(0.1)) acAdd('bell', AC_NAME[gm], 'lead', gm, { vol: 0.5, pan: 0.2, hall: 0.5, echo: 0.3 });
-      else add('bell', 'Glocke', 'lead', 'notes', 'rompler', 'FM-Glocke', { vol: 0.45, pan: 0.2, hall: 0.5, echo: 0.35 });
-      add('pad', 'Pad', 'pad', 'notes', 'synth', r.pick(['Dunkel-Pad', 'Breit-Pad']), { vol: 0.55, hall: 0.55 });
-      var stOn = r.chance(0.5);
-      if (th(0.25)) acAdd('strings', 'Streicher', 'pad', 'strings_ens', { vol: 0.45, pan: -0.25, hall: 0.5 });
-      else add('strings', 'Streicher', 'pad', 'notes', 'rompler', stOn ? 'Streicher-ROM' : 'Chor-Aah', { vol: 0.38, pan: -0.25, hall: 0.5 });
-      if (th(0.45)) acAdd('flute', 'Flöte', 'lead', 'flute', { vol: 0.45, pan: -0.2, hall: 0.5, echo: 0.2 });
-      fxT();
+    g = 0;
+    while (dur() > hi && g++ < 40) {
+      var sh = false;
+      if (f === 'song' || f === 'loop') {
+        var v2 = L.filter(function (s) { return s.type === 'verse' && s.bars > 8; })[0];
+        if (v2) { v2.bars = 8; sh = true; }
+        else if (L[0].bars > 4) { L[0].bars = 4; sh = true; }
+        else if (L[L.length - 1].bars > 4) { L[L.length - 1].bars = 4; sh = true; }
+        else if (idxOf('brk') >= 0) { L.splice(idxOf('brk'), 1); sh = true; }
+        else if (idxOf('pre') >= 0) { L = L.filter(function (s) { return s.type !== 'pre'; }); sh = true; }
+      } else if (f === 'edm') {
+        if (L[0].bars > 8) { L[0].bars = 8; sh = true; } else if (L[L.length - 1].bars > 8) { L[L.length - 1].bars = 8; sh = true; }
+        else { var bk = L.filter(function (s) { return s.type === 'breakdown' && s.bars > 8; })[0]; if (bk) { bk.bars = 8; sh = true; } }
+      } else if (f === 'jazz' || f === 'blues') { var si = lastIdx('solo'); if (si >= 0 && L.filter(function (s) { return s.type === 'solo'; }).length > 1) { L.splice(si, 1); sh = true; } }
+      else if (f === 'trailer') { if (L[0].bars > 4) { L[0].bars = 4; sh = true; } }
+      else { var s16 = L.filter(function (s) { return s.bars > 8; })[0]; if (s16) { s16.bars = 8; sh = true; } }
+      if (!sh) break;
     }
+    var t = 0, cnt = {};
+    L.forEach(function (s, i) {
+      s.t = t * SPB; s.start = t; t += s.bars; s.n = cnt[s.type] || 0; cnt[s.type] = s.n + 1;
+    });
+    var lastHook = -1;
+    L.forEach(function (s, i) { if (HOOK_TYPES.indexOf(s.type) >= 0) lastHook = i; });
+    if (lastHook >= 0) L[lastHook].final = true;
+    L.forEach(function (s, i) {
+      var nx = L[i + 1];
+      if (nx && HOOK_TYPES.indexOf(nx.type) >= 0 && s.type !== 'intro' && s.bars >= 4 && def.stop > 0 && r.chance(def.stop)) s.stop = r.pick([4, 4, 8]);
+      if (nx && (nx.type === 'chorus' || nx.type === 'drop') && (f === 'song' || f === 'loop' || f === 'edm') && r.chance(0.5)) s.turn = 1;
+    });
     return L;
   }
 
-  // ---------- Formplan ----------
-  function planForm(style, bpm, r) {
-    var T = 200 + r() * 45, target = Math.round(T * bpm / 240), secs = [];
-    function S(kind, label, opts) { secs.push({ kind: kind, label: label, opts: opts, bars: r.pick(opts) }); }
-    if (style === 'march') {
-      S('intro', 'Intro', [6, 8]); S('build', 'Aufbau', [4, 8]); S('main', 'Haupt A', [8, 12, 16]); S('main', 'Haupt B', [8, 12]);
-      if (r.chance(0.6)) S('break', 'Halftime', [8, 6]); else S('break', 'Break', [4, 6, 8]);
-      if (r.chance(0.35)) S('solo', 'Solo', [8, 12]);
-      S('build', 'Wiederaufbau', [4, 6, 2]); S('peak', 'Finale', [12, 16]); S('outro', 'Outro', [6, 4, 8]);
-    } else if (style === 'techno') {
-      S('intro', 'Intro', [8, 16]); S('build', 'Aufbau', [8, 4]); S('main', 'Haupt A', [16, 12]); S('main', 'Haupt B', [8, 16]);
-      if (r.chance(0.25)) S('break', 'Halftime', [8]);
-      S('break', 'Break', [8, 12, 6]);
-      if (r.chance(0.25)) S('solo', 'Solo', [8]);
-      S('build', 'Wiederaufbau', [4, 8]); S('peak', 'Finale', [16, 12]); S('outro', 'Outro', [8, 16]);
-    } else if (style === 'funk') {
-      S('intro', 'Intro', [4, 8]); S('main', 'Haupt A', [8, 12, 16]); S('main', 'Haupt B', [8, 6, 12]);
-      if (r.chance(0.35)) S('break', 'Halftime', [4, 6]);
-      S('break', 'Break', [4, 2]);
-      if (r.chance(0.6)) S('solo', 'Solo', [8, 12]);
-      S('peak', 'Finale', [12, 16, 8]); S('outro', 'Outro', [4, 6, 8]);
-    } else {
-      S('intro', 'Intro', [8, 12]); S('build', 'Aufbau', [6, 8]); S('main', 'Haupt A', [8, 12, 16]); S('break', 'Stille', [6, 8]);
-      S('main', 'Haupt B', [8, 12, 16]); S('peak', 'Höhepunkt', [8, 12, 16]); S('outro', 'Outro', [8, 12]);
-    }
-    function sum() { var t = 0; secs.forEach(function (s) { t += s.bars; }); return t; }
-    var g = 0;
-    while (sum() < target - 2 && g++ < 60) {
-      var grow = secs.filter(function (s) { return s.kind !== 'break' && s.opts.some(function (o) { return o > s.bars; }); });
-      if (grow.length && (secs.length >= 9 || r.chance(0.7))) {
-        var s = r.pick(grow);
-        s.bars = Math.min.apply(null, s.opts.filter(function (o) { return o > s.bars; }));
-      } else if (secs.length < 10) {
-        var at = -1;
-        secs.forEach(function (x, i) { if (at < 0 && (x.kind === 'break' || x.kind === 'peak')) at = i; });
-        if (at < 0) at = secs.length - 1;
-        var prevL = at > 0 ? secs[at - 1].label : '', hasSolo = secs.some(function (x) { return x.kind === 'solo'; });
-        if (!hasSolo && style !== 'ambient' && r.chance(0.5)) secs.splice(at, 0, { kind: 'solo', label: 'Solo', opts: [8, 12], bars: 8 });
-        else secs.splice(at, 0, { kind: 'main', label: prevL === 'Haupt A' ? 'Haupt B' : 'Haupt A', opts: [8, 12, 6], bars: r.pick([8, 12, 6]) });
-      } else {
-        var any = secs.filter(function (s) { return s.bars < 16; });
-        if (!any.length) break;
-        r.pick(any).bars += 2;
-      }
-    }
-    g = 0;
-    while (sum() > target + 4 && g++ < 60) {
-      var sh = secs.filter(function (s) { return s.opts.some(function (o) { return o < s.bars; }); });
-      if (!sh.length) break;
-      var q = r.pick(sh);
-      q.bars = Math.max.apply(null, q.opts.filter(function (o) { return o < q.bars; }));
-    }
-    var b = 0;
-    secs.forEach(function (s) { s.start = b; b += s.bars; });
-    return secs;
-  }
-  var RELATED = { minor: ['dorian', 'phrygian', 'harmonicMinor'], phrygian: ['minor', 'locrian'], dorian: ['minor', 'minorPent'],
-    harmonicMinor: ['minor', 'phrygian'], locrian: ['phrygian'], minorPent: ['blues', 'dorian'], blues: ['minorPent', 'dorian'] };
-  function planKeys(style, secs, root, scale, r) {
-    var keys = [{ t: 0, root: root, scale: scale }];
-    var pMode = { march: 0.3, techno: 0.4, funk: 0.25, ambient: 0.5 }[style], pMod = { march: 0.6, techno: 0.25, funk: 0.5, ambient: 0.45 }[style];
-    var modeOn = r.chance(pMode), modOn = r.chance(pMod), rel = r.pick(RELATED[scale] || ['minor']), sh = r.pick(style === 'funk' ? [2, 5, 3] : [2, 3, 2]);
-    var bi = -1, pi = -1;
-    secs.forEach(function (s, i) { if (bi < 0 && s.kind === 'break') bi = i; if (s.kind === 'peak') pi = i; });
-    if (modeOn && bi >= 0 && scales()[rel]) {
-      keys.push({ t: secs[bi].start * SPB, root: root, scale: rel });
-      if (bi + 1 < secs.length) keys.push({ t: secs[bi + 1].start * SPB, root: root, scale: scale });
-    }
-    if (modOn && pi >= 0) {
-      var nr = root + sh; if (nr > 46) nr -= 12;
-      keys = keys.filter(function (k) { return k.t !== secs[pi].start * SPB; });
-      keys.push({ t: secs[pi].start * SPB, root: nr, scale: scale });
-    }
-    return keys.sort(function (a, b) { return a.t - b.t; });
-  }
-  function planTempo(style, secs, bpm, r, total) {
-    var pts = [{ t: 0, bpm: bpm }], cur = bpm, pi = -1;
-    secs.forEach(function (s, i) { if (s.kind === 'peak') pi = i; });
-    var pRamp = { march: 0.6, techno: 0.3, funk: 0.3, ambient: 0.25 }[style], pRit = { march: 0.5, techno: 0.1, funk: 0.45, ambient: 0.6 }[style];
-    var rampOn = r.chance(pRamp), d = style === 'ambient' ? 2 : r.int(2, 5), ritOn = r.chance(pRit), rb = r.pick([2, 4]);
-    if (rampOn && pi > 0) {
-      var from = secs[pi - 1].start * SPB, to = secs[pi].start * SPB;
-      if (from > 0) pts.push({ t: from, bpm: cur });
-      pts.push({ t: to, bpm: cur + d, ramp: true }); cur += d;
-    }
-    var last = secs[secs.length - 1];
-    if (ritOn) {
-      rb = Math.min(rb, last.bars);
-      var t0 = (total - rb) * SPB;
-      if (t0 > pts[pts.length - 1].t) {
-        pts.push({ t: t0, bpm: cur });
-        pts.push({ t: total * SPB - 1, bpm: Math.round(cur * 0.86), ramp: true });
-      }
-    }
-    return pts;
-  }
-
-  // ---------- Song-Kontext (auch für regenerate aus dem aktuellen Song) ----------
+  // ---------- Song-Kontext ----------
   function keyAtT(song, t) {
     var ks = (song.keys || []).slice().sort(function (a, b) { return a.t - b.t; }), k = ks[0] || { root: 38, scale: 'minor' };
     ks.forEach(function (x) { if (x.t <= t) k = x; });
     return { root: Math.round(num(k.root, 38)), scale: scales()[k.scale] ? k.scale : 'minor' };
   }
-  function songCtx(song, salt) {
-    var gen = song.gen || {}, style = CFG[song.style] ? song.style : 'march', cfg = CFG[style];
-    var key = String(song.seed) + '|' + style;
-    var intensity = clamp(num(gen.intensity, 0.6), 0, 1), darkness = clamp(num(gen.darkness, 0.6), 0, 1);
+  var LABEL_TYPE = {};
+  for (var tkey in TYPE_INFO) LABEL_TYPE[TYPE_INFO[tkey][1]] = tkey;
+  function chooseProgs(S) {
+    var def = S.def, r = IG.rng(S.key + '|prog'), P = (def.prog && def.prog[S.mode]) || {}, D = DEF_PROG[S.mode] || DEF_PROG.min, out = {};
+    function get(name) { return (PROGS[name] || PROGS.minA).slice(); }
+    if (def.form === 'jazz') {
+      var a = get(r.pick(P.A || ['jazzA'])), b = get(r.pick(P.B || ['jazzB']));
+      out.chorus = a.concat(a, b, a);
+    } else if (def.oneProg) out.chorus = get(r.pick(P.chorus || ['blues']));
+    else {
+      ['verse', 'chorus', 'bridge', 'pre'].forEach(function (m) { out[m] = get(r.pick(P[m] || D[m])); });
+      var g = 0, cpool = P.chorus || D.chorus; while (out.chorus.join() === out.verse.join() && g++ < 6) out.chorus = get(r.pick(cpool));
+      if (out.chorus.join() === out.verse.join()) out.chorus = get(S.mode === 'maj' ? 'pop1' : 'minF');
+      if (out.chorus.join() === out.verse.join()) out.chorus = get(S.mode === 'maj' ? 'pop2' : 'minE');
+    }
+    ['verse', 'bridge', 'pre'].forEach(function (m) { if (!out[m]) out[m] = out.chorus; });
+    out.intro = out.chorus; out.outro = out.chorus; out.solo = def.oneProg ? out.chorus : out.verse;
+    return out;
+  }
+  function buildCtx(song, salt) {
+    var def = STYLE_DEFS[song.style] || STYLE_DEFS.march, gen = song.gen || {};
+    var S = { song: song, def: def, style: def.id, key: String(song.seed) + '|' + def.id, salt: salt ? String(salt) : '',
+      intensity: clamp(num(gen.intensity, 0.6), 0, 1), darkness: clamp(num(gen.darkness, 0.6), 0, 1), mode: gen.mode === 'maj' ? 'maj' : (gen.mode === 'min' ? 'min' : (def.modes === 'maj' ? 'maj' : 'min')),
+      total: Math.max(1, Math.round(num(song.lengthBars, 64))), memo: {}, mel: {} };
     var k0 = keyAtT(song, 0);
-    var total = Math.max(1, Math.round(num(song.lengthBars, 64)));
-    var S = { song: song, style: style, cfg: cfg, key: key, salt: salt || '', intensity: intensity, darkness: darkness,
-      harm: songHarmony(key, cfg, darkness, scaleArr(k0.scale)), total: total, memo: {} };
-    S.motif = makeMotif(IG.rng((salt ? String(salt) : key) + '|motif'), style, intensity);
-    var ms = (song.markers || []).slice().sort(function (a, b) { return a.t - b.t; });
-    if (!ms.length || ms[0].t > 0) ms.unshift({ t: 0, label: 'Haupt A', kind: 'main' });
-    var count = {};
-    S.sections = ms.map(function (m, i) {
-      var start = Math.floor(m.t / SPB), end = i + 1 < ms.length ? Math.floor(ms[i + 1].t / SPB) : total;
-      var part = LABEL_PART[m.label] || KIND_PART[m.kind] || 'A';
-      var rep = count[part] || 0; count[part] = rep + 1;
-      return { i: i, start: start, bars: Math.max(1, end - start), kind: m.kind, label: m.label, part: part, rep: rep };
-    }).filter(function (s) { return s.start < total; });
+    S.root0 = Math.round(num(gen.root0, k0.root)); S.scale0 = k0.scale;
+    S.prog = chooseProgs(S);
+    var form = Array.isArray(gen.form) && gen.form.length ? gen.form : null;
+    if (!form) {
+      var ms = (song.markers || []).slice().sort(function (a, b) { return a.t - b.t; }), cnt = {};
+      form = ms.map(function (m) { var ty = LABEL_TYPE[String(m.label).replace(/ \d+$/, '').replace(/ \(Finale\)$/, '')] || 'verse'; var o = { t: m.t, type: ty, n: cnt[ty] || 0 }; cnt[ty] = o.n + 1; return o; });
+      if (!form.length || form[0].t > 0) form.unshift({ t: 0, type: 'verse', n: 0 });
+    }
+    S.secs = form.map(function (f, i) {
+      var end = i + 1 < form.length ? form[i + 1].t : S.total * SPB;
+      var bars = Math.max(1, Math.round((end - f.t) / SPB));
+      return { i: i, type: TYPE_INFO[f.type] ? f.type : 'verse', t: f.t, start: Math.round(f.t / SPB), bars: bars, len: bars * SPB, n: f.n || 0,
+        final: !!f.final, stop: f.stop || 0, turn: !!f.turn, mat: TYPE_MAT[f.type] || 'verse' };
+    }).filter(function (s) { return s.start < S.total; });
+    S.secs.forEach(function (s, i) { s.next = S.secs[i + 1] || null; s.prev = S.secs[i - 1] || null; s.last = i === S.secs.length - 1; s.dyn = (DYN[s.type] || 0.85) + (s.final ? 0.03 : 0); });
+    planChords(S);
     return S;
   }
-  function sectionAtBar(S, bar) {
-    var s = S.sections[0];
-    S.sections.forEach(function (x) { if (x.start <= bar) s = x; });
-    return s;
-  }
-  function cellCtx(S, sec, cellIdx, spec) {
-    var k = keyAtT(S.song, (sec.start + cellIdx * 2) * SPB);
-    var role = PART_ROLE[sec.part] || 'A', sc = scaleArr(k.scale);
-    var lastCell = (cellIdx + 1) * 2 >= sec.bars;
-    var dens = S.intensity + ROLE_MOD[role] + Math.min(0.1, sec.rep * 0.05);
-    if (sec.part === 'U') dens += -0.12 + 0.2 * (cellIdx * 2) / Math.max(1, sec.bars);
-    if (sec.part === 'S') dens += 0.15;
-    var chords = S.harm[role].slice();
-    if (lastCell && sec.part !== 'O' && sec.bars >= 4) { // Kadenz/Turnaround am Teilende
-      var tr = IG.rng(S.key + '|turn|' + sec.part);
-      var cand = [10, 7, 1, 8].filter(function (x) { return inScale(sc, x); });
-      chords[3] = cand.length ? tr.pick(cand) : 7;
-    }
-    var ctx = { style: S.style, cfg: S.cfg, key: S.key, intensity: S.intensity, darkness: S.darkness, scaleName: k.scale, sc: sc, root: k.root,
-      role: role, fill: false, dens: clamp(dens, 0, 1), chords: chords, harm: S.harm, feel: S.harm.feel,
-      inst: { lead: (spec && (spec.gen === 'hit' || spec.preset === 'Orchester-Hit')) ? 'orchhit' : 'synth' }, models: {},
-      power: (S.style === 'march' || S.style === 'techno') && S.darkness > 0.78, motif: S.motif,
-      half: sec.part === 'H', solo: sec.part === 'S', lastCell: lastCell };
-    if (S.style === 'funk' && sec.part === 'X') ctx.dens = Math.max(ctx.dens, 0.8);
-    var fifth = sc.indexOf(7);
-    ctx.qDeg = fifth >= 0 ? fifth : 1;
-    ctx.leadBase = fit(k.root, S.style === 'ambient' ? 67 : 60, S.style === 'ambient' ? 78 : 71);
-    ctx.line = makeLine(ctx, IG.rng(S.key + '|line|' + sec.part));
-    return ctx;
-  }
-
-  // ---------- Zellen (2 Takte) je Generator ----------
-  function rowsToEvents(d, rows) {
-    var out = [];
-    rows.forEach(function (ri) { var row = d[DRUM_ROWS[ri]]; for (var s = 0; s < STEPS; s++) if (row[s] > 0) out.push({ step: s, len: 1, note: ri, vel: row[s] }); });
-    return out;
-  }
-  function drumsHalf(ctx, r, d) {
-    for (var s = 0; s < STEPS; s++) {
-      var i = s % 16;
-      if (i === 0) hit(d.kick, s, 1);
-      if (i === 10 && r.chance(0.5)) hit(d.kick, s, 0.7);
-      if (i === 8) hit(d.snare, s, 1);
-      if (i % 2 === 0) hit(d.hat, s, i % 4 === 0 ? 0.6 : 0.42);
-      if (i === 14 && r.chance(0.5)) { d.hat[s] = 0; hit(d.ohat, s, 0.55); }
-      if (ctx.lineAcc[s] && r.chance(0.3)) hit(d.perc, s, 0.5);
-      if (i === 12 && r.chance(0.3)) hit(d.tom, s, 0.55);
-    }
-  }
-  function drumGrid(ctx, r) {
-    var d = emptyDrums();
-    ctx.lineAcc = ctx.line.map(function (c) { return c.acc; });
-    if (ctx.half) drumsHalf(ctx, r, d);
-    else if (ctx.role === 'BREAK' && ctx.style !== 'funk') drumsBreak(ctx, r, d);
-    else ({ march: drumsMarch, techno: drumsTechno, funk: drumsFunk, ambient: drumsAmbient })[ctx.style](ctx, r, d);
-    if (ctx.role === 'OUTRO' && ctx.style !== 'ambient') d.ohat = zeros();
-    return d;
-  }
-  function percExtras(ctx, r, evs) {
-    var s;
-    if (ctx.style === 'funk' && ctx.dens > 0.45) { // Shaker
-      evs = evs.filter(function (e) { return e.note !== 5; });
-      for (s = 0; s < STEPS; s++) evs.push({ step: s, len: 1, note: 5, vel: s % 2 ? 0.22 : 0.38 });
-    } else if (ctx.style === 'march' && ctx.role === 'PEAK') {
-      [0, 8, 16, 24].forEach(function (x) { evs.push({ step: x, len: 1, note: 4, vel: 0.6 }); });
-    } else if (ctx.style === 'techno' && r.chance(0.4)) evs.push({ step: 14, len: 1, note: 4, vel: 0.45 });
-    return evs;
-  }
-  function thinHalf(evs) { // Halftime: nur Schwerpunkte, lange Töne
-    var keep = evs.filter(function (e) { return e.step % 8 === 0 || e.vel >= 0.93; });
-    byStep(keep).forEach(function (g, i, all) {
-      var next = all[i + 1] ? all[i + 1][0].step : STEPS;
-      g.forEach(function (e) { e.len = Math.max(e.len, Math.min(8, next - e.step)); });
-    });
-    return keep;
-  }
-  function riffRCell(ctx, r) { // zweite Gitarre: eigene Variation (Umkehrungen, Quint-Chugs, Lücken)
-    var out = [];
-    byStep(buildRiff(ctx, r)).forEach(function (g) {
-      if (g.length >= 3) {
-        var n = g[0].note;
-        [n + 7, n + 12, n + 19].forEach(function (x) { if (x <= 67) out.push({ step: g[0].step, len: g[0].len, note: x, vel: g[0].vel }); });
-      } else g.forEach(function (e) {
-        if (r.chance(0.12)) return;
-        out.push({ step: e.step, len: e.len, note: r.chance(0.3) && e.note + 7 <= 67 ? e.note + 7 : e.note, vel: e.vel * (0.9 + r() * 0.1) });
-      });
-    });
-    return out;
-  }
-  function acidCell(ctx, r) {
-    var out = [], offs = [0, 0, 12, 7, 3, 10, -2].filter(function (x) { return inScale(ctx.sc, x); });
-    for (var s = 0; s < STEPS; s++) {
-      if (!(s % 4 === 2 || r.chance(0.45 + 0.3 * ctx.dens))) continue;
-      var base = fit(ctx.root + bassOff(chordAt(ctx, s)) + 12, 40, 55);
-      out.push({ step: s, len: r.chance(0.25) ? 2 : 1, note: fit(base + r.pick(offs), 40, 67), vel: r.chance(0.3) ? 0.95 : 0.65 });
-    }
-    return setLens(out, 2);
-  }
-  function funkGtrCell(ctx, r) {
-    var out = [];
-    for (var s = 0; s < STEPS; s++) {
-      var i = s % 4, t = chordIntervals(ctx, chordAt(ctx, s));
-      var notes = t.map(function (x) { return fit(ctx.root + x, 55, 67); });
-      if (i === 2 && r.chance(0.85)) notes.forEach(function (n) { out.push({ step: s, len: 1, note: n, vel: 0.8, art: 'accent' }); });
-      else if ((i === 1 || i === 3) && r.chance(0.1 + 0.35 * ctx.dens)) notes.forEach(function (n) { out.push({ step: s, len: 1, note: n, vel: 0.3, art: 'mute' }); });
-    }
-    return out;
-  }
-  function stabsCell(ctx, r) {
-    var out = [], steps;
-    if (ctx.style === 'funk') steps = r.pick([[6, 14, 22, 27], [3, 10, 19, 26, 30], [7, 14, 23, 30], [2, 6, 18, 22, 28]]);
-    else if (ctx.role === 'PEAK') steps = [0, 4, 6, 8, 16, 20, 22, 24];
-    else steps = ctx.motif.on.filter(function (o) { return o < 16; }).concat([16, 24]);
-    steps.forEach(function (s, i) {
-      var t = chordIntervals(ctx, chordAt(ctx, s)), top, vs;
-      if (ctx.style === 'funk') { top = fit(ctx.root + t[2], 66, 77); vs = [top, fit(ctx.root + t[1], top - 9, top - 1), fit(ctx.root + t[0], top - 12, top - 4)]; }
-      else { top = fit(ctx.root + t[0], 64, 75); vs = [top, top - 5, top - 12]; } // Fanfare: Quarte + Oktave
-      var len = ctx.style === 'funk' ? (r.chance(0.3) ? 2 : 1) : (s % 16 === 0 ? 3 : 2);
-      vs.forEach(function (n) { out.push({ step: s, len: len, note: n, vel: i === 0 ? 0.95 : 0.8, art: i === 0 ? 'accent' : 'stacc' }); });
-    });
-    return out;
-  }
-  function soloLine(ctx, r, rg) {
-    var out = [], m = ctx.motif, base = fit(ctx.root, rg[0], rg[0] + 11), d = 0, s, i;
-    for (i = 0; i < m.on.length && m.on[i] < 8; i++) { out.push({ step: m.on[i], len: Math.min(m.len[i], 2), deg: m.deg[i], v: 0.9 }); d = m.deg[i]; }
-    s = 8;
-    while (s < 31) {
-      var kind = r.pick(['run', 'run', 'leap', 'hold', 'rest']);
-      if (kind === 'run') {
-        var dir = r.chance(0.5) ? 1 : -1, n = r.int(3, 6);
-        for (var k = 0; k < n && s < 32; k++) { d = clamp(d + dir, -3, 11); out.push({ step: s, len: 1, deg: d, v: k === 0 ? 0.9 : 0.72 }); s++; }
-      } else if (kind === 'leap') { d = clamp(d + r.pick([3, 4, -3, 5, -4]), -3, 11); out.push({ step: s, len: 2, deg: d, v: 0.95 }); s += 2; }
-      else if (kind === 'hold') { out.push({ step: s, len: 3, deg: d, v: 0.85 }); s += 4; }
-      else s += 2;
-    }
-    return out.filter(function (e) { return e.step < STEPS; }).map(function (e) {
-      return { step: e.step, len: Math.min(e.len, STEPS - e.step), note: fit(degreeMidi(base, ctx.sc, e.deg), rg[0], rg[1]), vel: vel(e.v) };
-    });
-  }
-  function fluteCell(ctx, r) {
-    var c2 = mixO(ctx, { role: 'BREAK' });
-    return leadPhrase(c2, ctx.motif, r).map(function (e) {
-      return { step: e.step, len: e.len, note: fit(degreeMidi(ctx.leadBase, ctx.sc, e.deg + 2), 62, 86), vel: vel(e.v * 0.85) };
-    });
-  }
-  function tidOf(spec, ctx) {
-    if (ctx && ctx.solo && spec.isSolo) return 'lead';
-    if (spec.gen === 'stabs') return 'stab';
-    if (spec.gen === 'timp' || spec.role === 'perc') return 'bass';
-    if (spec.gen === 'keys') return ctx && ctx.style === 'techno' ? 'riff' : 'pad';
-    return { bass: 'bass', riff: 'riff', lead: 'lead', pad: 'pad' }[spec.role] || 'lead';
-  }
-  function baseCell(S, spec, ctx, r) {
-    var g = spec.gen, evs;
-    if (ctx.solo && spec.isSolo) evs = soloLine(ctx, r, g === 'acid' ? [40, 67] : [60, 86]);
-    else switch (g) {
-      case 'kit': evs = rowsToEvents(drumGrid(ctx, r), [0, 1, 2, 3]); break;
-      case 'perc': evs = percExtras(ctx, r, rowsToEvents(drumGrid(ctx, r), [4, 5])); break;
-      case 'bass': evs = buildBass(ctx, r); break;
-      case 'riffR': evs = riffRCell(ctx, r); break;
-      case 'acid': evs = acidCell(ctx, r); break;
-      case 'gtr': evs = funkGtrCell(ctx, r); break;
-      case 'riffL': case 'clav': case 'stab': case 'drone': evs = buildRiff(ctx, r); break;
-      case 'stabs': evs = stabsCell(ctx, r); break;
-      case 'flute': evs = fluteCell(ctx, r); break;
-      case 'pad': evs = buildPad(ctx, r); break;
-      case 'strings': evs = spec.model && spec.model !== 'strings_ens' ? buildPad(ctx, r) : ensPad(ctx, RANGE.pad, r); break;
-      case 'keys':
-        if (spec.model) evs = ctx.style === 'techno' ? buildRiff(ctx, r) : [];
-        else evs = ctx.style === 'techno' ? keysWriter(ctx, 'riff', 'piano', buildRiff(ctx, r), RANGE.riff, r) : keysWriter(ctx, 'pad', 'piano', [], RANGE.pad, r);
-        break;
-      case 'timp': evs = []; break;
-      default: evs = buildLead(ctx, r); // lead, bell, hit, arp
-    }
-    if (ctx.half && (g === 'bass' || g === 'riffL' || g === 'riffR' || g === 'stab' || g === 'clav')) evs = thinHalf(evs);
-    return evs.map(function (e) { var o = { step: e.step, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; return o; });
-  }
-
-  // ---------- Variation ----------
-  function diaShift(n, d, root, sc) {
-    var list = [];
-    for (var k = -20; k <= 30; k++) list.push(degreeMidi(root - 24, sc, k));
-    var idx = -1;
-    for (var i = 0; i < list.length; i++) if (list[i] <= n) idx = i;
-    if (idx < 0) return n;
-    var off = n - list[idx], j = clamp(idx + d, 0, list.length - 1);
-    return list[j] + off;
-  }
-  function applyOp(op, evs, ctx, r, isDrums) {
-    var occ = {};
-    evs.forEach(function (e) { occ[Math.round(e.step)] = true; });
-    if (op === 'ghost') {
-      if (isDrums) {
-        var n = r.int(2, 4);
-        for (var i = 0; i < n; i++) { var s = r.pick([1, 3, 5, 7, 9, 11, 13, 15]) + (r.chance(0.5) ? 16 : 0); evs.push({ step: s, len: 1, note: 1, vel: 0.16 + r() * 0.12 }); }
-      } else {
-        var cand = evs.filter(function (e) { return e.len >= 2 && !occ[e.step + 1]; });
-        for (var j = 0; j < Math.min(2, cand.length); j++) { var c = r.pick(cand); evs.push({ step: c.step + 1, len: 1, note: c.note, vel: 0.3, art: 'mute' }); }
+  function tonicTok(S) { return S.mode === 'maj' ? (S.def.form === 'jazz' ? 'Imaj7' : (S.def.oneProg ? 'I7' : 'I')) : (S.def.form === 'jazz' ? 'i7' : 'i'); }
+  function planChords(S) {
+    S.secs.forEach(function (sec) {
+      var prog = S.prog[sec.mat] || S.prog.chorus, out = [];
+      for (var b = 0; b < sec.bars; b++) {
+        var tok = prog[b % prog.length];
+        if (b === sec.bars - 1 && sec.turn) tok = S.mode === 'maj' ? 'V' : (S.scale0 === 'harmonicMinor' || S.scale0 === 'phrygian' ? 'V' : 'bVII');
+        if (sec.last && S.def.end === 'ring' && b >= sec.bars - 2) tok = tonicTok(S);
+        var parts = tok.split('|');
+        out.push(parts.map(function (tk, i) { return { at: i * SPB / parts.length, len: SPB / parts.length, ch: parseChord(tk) }; }));
       }
-      return evs;
-    }
-    if (op === 'omit') {
-      var drop = {};
-      byStep(evs).forEach(function (g) { if (g[0].step !== 0 && g[0].vel < 0.85 && r.chance(0.25)) drop[g[0].step] = true; });
-      return evs.filter(function (e) { return !drop[e.step] || (isDrums && e.note === 0); });
-    }
-    if (op === 'shift') { // Vorziehen (Antizipation)
-      byStep(evs).forEach(function (g) {
-        var s0 = g[0].step;
-        if (s0 % 8 === 0 && s0 > 0 && !occ[s0 - 1] && r.chance(0.5)) g.forEach(function (e) { if (!(isDrums && e.note === 0)) { e.step = s0 - 1; e.len += 1; } });
-      });
-      return evs;
-    }
-    if (isDrums) return evs;
-    if (op === 'octave') { evs.forEach(function (e) { if (e.step >= 16) e.note += e.note + 12 <= 88 ? 12 : -12; }); return evs; }
-    if (op === 'seq') { var dd = r.pick([1, -1, 2]); evs.forEach(function (e) { if (e.step >= 16) e.note = diaShift(e.note, dd, ctx.root, ctx.sc); }); return evs; }
-    if (op === 'answer') {
-      var first = evs.filter(function (e) { return e.step < 16; });
-      if (!first.length) return evs;
-      var ans = first.map(function (e) { var o = { step: e.step + 16, len: e.len, note: e.note, vel: e.vel * 0.95 }; if (e.art) o.art = e.art; return o; });
-      var last = ans[ans.length - 1], tonic = fit(ctx.root, last.note - 6, last.note + 6);
-      ans.forEach(function (e) { if (e.step === last.step) e.note = tonic; });
-      return first.concat(ans);
-    }
-    return evs;
+      sec.chords = out;
+      sec.key = keyAtT(S.song, sec.t);
+    });
   }
-  // Fill am Phrasenende mit Mikrotiming (Triolen, 32tel, Flams)
-  function drumFill(evs, len, type, r) {
-    var start = STEPS - len, out = evs.filter(function (e) { return e.step < start || e.note === 0; }), k, n;
-    if (type === 'trip') {
-      n = Math.round(len * 3 / 2);
-      for (k = 0; k < n; k++) out.push({ step: r4(start + k * 2 / 3), len: 0.5, note: k >= n - 3 ? 4 : 1, vel: 0.4 + 0.55 * k / Math.max(1, n - 1) });
-    } else if (type === 'r32') {
-      for (k = start; k < STEPS - 2; k++) out.push({ step: k, len: 1, note: 1, vel: 0.4 + 0.3 * (k - start) / len });
-      for (k = 0; k < 4; k++) out.push({ step: STEPS - 2 + k * 0.5, len: 0.5, note: 1, vel: 0.7 + k * 0.08 });
-    } else if (type === 'toms') {
-      for (k = start; k < STEPS; k++) out.push({ step: k, len: 1, note: k >= start + len / 2 ? 4 : 1, vel: 0.55 + 0.4 * (k - start) / len });
-    } else if (type === 'flam') {
-      for (k = start; k < STEPS; k += 2) { out.push({ step: r4(k - 0.25), len: 0.25, note: 1, vel: 0.35 }); out.push({ step: k, len: 1, note: 1, vel: 0.7 + 0.3 * (k - start) / len }); }
-    } else {
-      for (k = start; k < STEPS; k++) out.push({ step: k, len: 1, note: 1, vel: 0.35 + 0.62 * (k - start) / Math.max(1, len - 1) });
-    }
-    return out.filter(function (e) { return e.step >= 0; });
+  function secAt(S, t) { var s = S.secs[0]; S.secs.forEach(function (x) { if (x.t <= t) s = x; }); return s; }
+  // klingender Akkord zur absoluten Zeit t
+  function chordAt(S, t) {
+    var sec = secAt(S, t), rel = clamp(t - sec.t, 0, sec.len - 0.001), bar = Math.min(sec.bars - 1, Math.floor(rel / SPB)), seg = sec.chords[bar][0];
+    sec.chords[bar].forEach(function (c) { if (c.at <= rel - bar * SPB + 1e-6) seg = c; });
+    var key = sec.key, st = sec.t + bar * SPB + seg.at;
+    return { ch: seg.ch, key: key, sec: sec, start: st, end: st + seg.len, rootPc: pc(key.root + seg.ch.root), pcs: chordPcs(key.root, seg.ch) };
   }
-  var FILL_TYPES = { march: ['roll', 'toms', 'flam', 'r32'], techno: ['roll', 'r32', 'roll'], funk: ['toms', 'trip', 'flam'], ambient: ['toms'] };
+  function nextChord(S, c) { return c.end < S.total * SPB ? chordAt(S, c.end) : c; }
 
-  function variedCell(S, spec, sec, cellIdx) {
-    var mk = spec.gen + '|' + (spec.model || '') + '|' + (spec.isSolo ? 's' : '') + '|' + sec.i + '|' + cellIdx;
+  // ---------- Melodie / Hook ----------
+  var BEAT_PATS = [
+    { o: [[0, 4]], k: 'q' }, { o: [[0, 2], [2, 2]], k: 'e' }, { o: [[0, 3], [3, 1]], k: 'd' }, { o: [[2, 2]], k: 's' },
+    { o: [[0, 2], [2, 1], [3, 1]], k: 'f' }, { o: [[0, 1], [1, 1], [2, 2]], k: 'f' }, { o: [], k: 'r' }, { o: [[0, 8]], k: 'h', span: 2 },
+    { o: [[3, 5]], k: 'p', span: 2 }, { o: [[0, 6], [6, 2]], k: 'dq', span: 2 }
+  ];
+  function genRhythm(r, bars, dens, sync, trip) {
+    var beats = bars * 4, out = [], b = 0;
+    var W = { q: 1.3 - dens * 0.8, e: 0.4 + dens * 0.9, d: 0.35 * dens, s: 0.5 * sync, f: dens * dens * 0.3, r: 0.4 - 0.3 * dens, h: 0.6 * (1 - dens) + 0.1, p: 0.45 * sync, dq: 0.35 + 0.2 * (1 - dens) };
+    while (b < beats - 2) {
+      var c = BEAT_PATS.filter(function (p) { return !(p.span && b + p.span > beats - 2) && !(b === 0 && (p.k === 'r' || p.k === 's' || p.k === 'p')) && !(trip && (p.k === 'd' || p.k === 'f' || p.k === 'p')); });
+      var pat = wpick(r, c, function (p) { return W[p.k]; });
+      pat.o.forEach(function (o) { out.push({ t: b * 4 + o[0], len: o[1] }); });
+      b += pat.span || 1;
+    }
+    out.push({ t: (beats - 2) * 4, len: r.chance(0.5) ? 6 : 4 }); // Schlusston, danach Atempause
+    return out;
+  }
+  function melChord(S, tAbs) { // Akkord im Referenzraum der Ausgangstonart (für notengleiche Hook-Wiederkehr)
+    var c = chordAt(S, tAbs);
+    return { pcs: chordPcs(S.root0, c.ch), root: pc(S.root0 + c.ch.root), scale: chordScalePcs(S.root0, S.scale0, c.ch, S.def.blue), ch: c.ch };
+  }
+  function pitchLine(S, rh, startAbs, o, r, src) {
+    var n = rh.length, notes = rh.map(function (x) { return { t: x.t, len: x.len, note: 0, vel: 0 }; }), plen = o.bars * SPB;
+    var strong = rh.map(function (x, i) { return x.t % 4 === 0 || x.len >= 3 || i === 0 || i === n - 1; });
+    var prev = o.prev != null ? o.prev : o.center, i;
+    for (i = 0; i < n; i++) {
+      if (!strong[i]) continue;
+      var mc = melChord(S, startAbs + rh[i].t), pcs = mc.pcs;
+      var pos = rh[i].t / plen, tgt = src ? src[i].note : o.center - 2 + Math.sin(Math.PI * Math.min(1, pos * 1.15)) * o.arch;
+      if (i === n - 1) {
+        var ch = mc.ch, want = o.end === 'root' ? 0 : (o.end === 'fifth' ? 2 : 1);
+        pcs = [pc(S.root0 + ch.root + ch.iv[Math.min(want, ch.iv.length - 1)])];
+      }
+      var best = null, bc = 1e9;
+      notesWithPc(pcs, o.lo, o.hi).forEach(function (cnd) {
+        var c = (src ? 3 : 1) * Math.abs(cnd - tgt) + 0.35 * Math.abs(cnd - prev) + (src ? 0 : r() * 1.2);
+        if (Math.abs(cnd - prev) > 7) c += 5;
+        if (c < bc) { bc = c; best = cnd; }
+      });
+      notes[i].note = best === null ? fit(tgt, o.lo, o.hi) : best;
+      prev = notes[i].note;
+    }
+    for (i = 0; i < n; i++) { // Durchgangs-/Wechselnoten auf leichten Zeiten
+      if (strong[i]) continue;
+      var a = -1, b = -1, k;
+      for (k = i - 1; k >= 0; k--) if (strong[k]) { a = k; break; }
+      for (k = i + 1; k < n; k++) if (strong[k]) { b = k; break; }
+      var sc = melChord(S, startAbs + rh[i].t).scale, pn = i > 0 ? notes[i - 1].note : (b >= 0 ? notes[b].note + 2 : o.center);
+      var nn;
+      if (b < 0) nn = stepPcs(pn, -1, sc);
+      else if (a < 0) nn = stepPcs(notes[b].note, -1, sc);
+      else if (notes[a].note === notes[b].note) nn = stepPcs(notes[a].note, (i - a) % 2 ? 1 : -1, sc);
+      else {
+        var dir = notes[b].note > pn ? 1 : -1;
+        nn = stepPcs(pn, dir, sc);
+        if ((dir > 0 && nn >= notes[b].note) || (dir < 0 && nn <= notes[b].note)) nn = stepPcs(notes[b].note, -dir, sc);
+      }
+      notes[i].note = clamp(nn, o.lo - 2, o.hi + 2);
+    }
+    notes.forEach(function (e, j) { // Velocity-Bogen zum Schwerpunkt der Phrase
+      var p = e.t / plen;
+      e.vel = 0.66 + 0.2 * Math.sin(Math.PI * Math.min(1, p * 1.1)) + (strong[j] ? 0.07 : 0) + (e.t === 0 ? 0.04 : 0);
+    });
+    return notes;
+  }
+  var PFORM = { verse: ['A', 'A2', 'A', 'A3'], chorus: ['H', 'H2', 'H', 'K'], pre: ['P', 'P2'], bridge: ['C', 'C2', 'C', 'D'], blues: ['A', 'A', 'B'], aaba: ['A', 'A', 'B', 'A'] };
+  var PEND = { A: 'fifth', A2: 'root', A3: 'third', Av: 'third', H: 'third', H2: 'root', K: 'root', P: 'fifth', P2: 'fifth', C: 'fifth', C2: 'third', D: 'root', B: 'root' };
+  function leadCenter(S, spec) {
+    var c = S.def.lead.center;
+    if (spec && spec.model) { var mr = modelInfo(spec.model).range; c = clamp(c, mr[0] + 8, mr[1] - 8); }
+    return c;
+  }
+  function chordSig(S, startAbs, bars) { var s = []; for (var b = 0; b < bars; b++) { var c = chordAt(S, startAbs + b * SPB); s.push(c.ch.tok); var c2 = chordAt(S, startAbs + b * SPB + 8); s.push(c2.ch.tok); } return s.join(','); }
+  function sectionMelody(S, sec, spec) {
+    var mk = 'mel|' + sec.i + '|' + (spec && spec.model || '');
     if (S.memo[mk]) return S.memo[mk];
-    var ctx = cellCtx(S, sec, cellIdx, spec);
-    var baseKey = (S.salt || S.key) + '|' + spec.gen + '|' + sec.part + (ctx.lastCell ? '|e' : '');
-    var evs = baseCell(S, spec, ctx, IG.rng(baseKey));
-    var isDrums = spec.kind === 'drums';
-    var rv = IG.rng(baseKey + '|v|' + sec.rep + '|' + cellIdx);
-    var p = (sec.rep === 0 && cellIdx === 0) ? 0 : 0.3 + 0.15 * Math.min(sec.rep, 2) + 0.1 * S.intensity + (cellIdx % 2 ? 0.12 : 0);
-    var ops = OPS[spec.gen] || [];
-    if (ops.length && rv() < p) {
-      evs = applyOp(rv.pick(ops), evs, ctx, rv, isDrums);
-      if (rv() < p * 0.4) evs = applyOp(rv.pick(ops), evs, ctx, rv, isDrums);
+    var def = S.def, mat = sec.mat, hookish = mat === 'intro' || mat === 'outro';
+    var matKey = hookish ? 'chorus' : (mat === 'solo' ? 'verse' : mat);
+    var form = def.form === 'blues' ? PFORM.blues : (def.form === 'jazz' ? PFORM.aaba : (PFORM[matKey] || PFORM.verse)).slice();
+    var pb = (def.form === 'blues' || def.form === 'jazz') ? 4 : 2;
+    if (sec.bars < pb) pb = Math.max(1, sec.bars);
+    if (matKey === 'verse' && sec.n >= 1 && form.length === 4) form[3] = 'Av';
+    var nP = Math.floor(sec.bars / pb), out = [];
+    var center = leadCenter(S, spec) + ({ verse: -3, pre: -1, chorus: 2, bridge: 0 }[matKey] || 0);
+    var base = (S.salt || S.key) + '|mel|' + matKey, dens = clamp(def.lead.dens + (matKey === 'chorus' ? 0.05 : (matKey === 'verse' ? -0.05 : 0)) + (S.intensity - 0.5) * 0.15, 0.08, 0.9);
+    var delta = sec.key.root - S.root0;
+    var store = S.mel[base] = S.mel[base] || {};
+    var prevLast = null;
+    for (var p = 0; p < nP; p++) {
+      var L = form[p % form.length], BL = L.charAt(0), startAbs = sec.t + p * pb * SPB;
+      if (hookish && p >= 2) break; // Intro/Outro zitieren nur den Hook-Anfang
+      var rkey = base + '|rh|' + BL + '|' + pb;
+      var rh = store['rh' + BL] || (store['rh' + BL] = genRhythm(IG.rng(rkey), pb, dens, def.lead.sync, def.feel === 'triplet'));
+      var sig = chordSig(S, startAbs, pb), notes, opt = { lo: center - 7, hi: center + 7, center: center, bars: pb, arch: (BL === 'K' || BL === 'D' || BL === 'B') ? 7 : 4, end: PEND[L] || 'root', prev: prevLast };
+      var memo = store['p' + L], memoBase = store['p' + BL];
+      if (memo && memo.sig === sig) notes = cp(memo.notes);
+      else if (L !== BL && memoBase) notes = pitchLine(S, rh, startAbs, opt, IG.rng(base + '|' + L), memoBase.notes);
+      else if (memoBase && memoBase.sig !== sig) notes = pitchLine(S, rh, startAbs, opt, IG.rng(base + '|' + L), memoBase.notes);
+      else notes = pitchLine(S, rh, startAbs, opt, IG.rng(base + '|' + L));
+      if (!store['p' + L]) store['p' + L] = { sig: sig, notes: cp(notes) };
+      prevLast = notes.length ? notes[notes.length - 1].note : prevLast;
+      notes.forEach(function (e) { out.push({ t: p * pb * SPB + e.t, len: e.len, note: e.note + delta, vel: e.vel }); });
     }
-    if (spec.gen === 'kit') {
-      var phrase = sec.bars >= 12 ? 8 : 4, endBar = (cellIdx + 1) * 2;
-      var atEnd = ctx.lastCell, atPhrase = endBar % phrase === 0;
-      if ((atEnd || atPhrase) && sec.part !== 'I' && !(S.style === 'ambient' && !atEnd)) {
-        var fl = atEnd ? (ctx.dens > 0.55 && rv.chance(0.6) ? 8 : 4) : rv.pick([2, 4, 2]);
-        evs = drumFill(evs, fl, rv.pick(FILL_TYPES[S.style]), rv);
+    if (out.length) { var mx = 0; out.forEach(function (e) { mx = Math.max(mx, e.note); }); if (mx > 90) out.forEach(function (e) { e.note -= 12; }); }
+    S.memo[mk] = out;
+    return out;
+  }
+  function soloSection(S, sec, spec, r) { // Solo: Akkordtöne auf Schwerpunkten, Läufe durch die Akkordskala, Phrasen mit Pausen
+    var out = [], center = leadCenter(S, spec) + 2, lo = center - 9, hi = center + 10, n = center, t = 0, end = sec.len;
+    while (t < end - 2) {
+      var phraseEnd = Math.min(end, t + r.pick([24, 28, 32]));
+      while (t < phraseEnd - 4) {
+        var c = chordAt(S, sec.t + t), sc = chordScalePcs(c.key.root, c.key.scale, c.ch, S.def.blue), kind = r.pick(['run', 'run', 'arp', 'hold', 'bend']);
+        if (t % 4 === 0) n = nearestPc(c.pcs, n + r.int(-3, 3), lo, hi);
+        if (kind === 'run') {
+          var dir = n > center + 4 ? -1 : (n < center - 4 ? 1 : (r.chance(0.5) ? 1 : -1)), k = r.int(3, 6), step = S.def.feel === 'triplet' ? 2 : r.pick([1, 2, 2]);
+          for (var j = 0; j < k && t < phraseEnd - 2; j++) { out.push({ t: t, len: step, note: n, vel: j === 0 ? 0.9 : 0.72 }); n = clamp(stepPcs(n, dir, sc), lo, hi); t += step; }
+        } else if (kind === 'arp') {
+          for (var a = 0; a < 3 && t < phraseEnd - 2; a++) { n = nearestPc(c.pcs, n + 4, lo, hi); out.push({ t: t, len: 2, note: n, vel: 0.85 }); t += 2; }
+        } else { out.push({ t: t, len: kind === 'hold' ? 6 : 4, note: n, vel: 0.92 }); t += kind === 'hold' ? 8 : 4; }
+      }
+      var cc = chordAt(S, sec.t + t);
+      out.push({ t: t, len: 4, note: nearestPc([cc.rootPc, cc.pcs[1]], n, lo, hi), vel: 0.85 });
+      t = phraseEnd + r.pick([2, 4]);
+    }
+    return out;
+  }
+  function counterSection(S, sec, spec) { // Gegenstimme aus Leittönen (Terz/Septime), Gegenbewegung, Durchgänge
+    var out = [], lo = 54, hi = 72, prev = 62, r = IG.rng((S.salt || S.key) + '|counter|' + sec.mat);
+    if (spec.model) { var mr = modelInfo(spec.model).range; lo = Math.max(mr[0], Math.min(lo, mr[1] - 18)); hi = Math.min(mr[1], lo + 18); }
+    for (var t = 0; t < sec.len;) {
+      var c = chordAt(S, sec.t + t), segEnd = Math.min(sec.len, c.end - sec.t), iv = c.ch.iv;
+      var guide = [pc(c.key.root + c.ch.root + iv[1])];
+      if (iv.length > 3) guide.push(pc(c.key.root + c.ch.root + iv[3])); else guide.push(pc(c.key.root + c.ch.root + iv[2]));
+      var n = nearestPc(guide, prev, lo, hi), len = segEnd - t;
+      if (len >= 16 && r.chance(0.5)) {
+        out.push({ t: t, len: 10, note: n, vel: 0.55 });
+        var sc = chordScalePcs(c.key.root, c.key.scale, c.ch, S.def.blue), nx = nextChord(S, c);
+        var target = nearestPc([pc(nx.key.root + nx.ch.root + nx.ch.iv[1])], n, lo, hi);
+        out.push({ t: t + 12, len: 4, note: stepPcs(target, target >= n ? -1 : 1, sc), vel: 0.5 });
+      } else out.push({ t: t, len: len, note: n, vel: 0.55 });
+      prev = n; t = segEnd;
+    }
+    return out;
+  }
+
+  // ---------- Bass ----------
+  function bassSection(S, spec, sec, r) {
+    var def = S.def, fig = BASS[pickOne(r, def.bass[sec.type] || def.bass[sec.mat] || def.bass.verse)] || BASS.pop, out = [];
+    var lo = def.bassReg[0], hi = def.bassReg[1];
+    if (spec.model) { var mr = modelInfo(spec.model).range; lo = Math.max(lo, mr[0]); hi = Math.min(Math.max(hi, lo + 14), mr[1]); }
+    var prev = Math.round((lo + hi) / 2) - 4, lastRoot = prev;
+    function rootNote(rpc) { var n = nearestPc([rpc], prev - 2, lo, hi); if (n > lo + 16 && n - 12 >= lo) n -= 12; return n; }
+    for (var b = 0; b < sec.bars; b++) {
+      if (fig.charAt(0) === 'W') { walkBar(S, sec, b, lo, hi, out, function (x) { prev = x; }); continue; }
+      for (var s = 0; s < SPB; s++) {
+        var ch = fig.charAt((b * SPB + s) % fig.length);
+        if (ch === '-' || ch === '.') continue;
+        var t = b * SPB + s, c = chordAt(S, sec.t + t), nx = nextChord(S, c), iv = c.ch.iv, root = c.rootPc, note, v = metricVel(t) * 0.9, art;
+        switch (ch) {
+          case 'R': note = rootNote(root); lastRoot = note; break;
+          case 'L': note = lastRoot - 12 >= lo ? lastRoot - 12 : rootNote(root); break;
+          case '5': note = nearestPc([pc(root + (iv.indexOf(7) >= 0 ? 7 : iv[2] || 7))], lastRoot + 5, lo, hi); break;
+          case '3': note = nearestPc([pc(root + iv[1])], lastRoot + 3, lo, hi); break;
+          case '7': note = nearestPc([pc(root + (iv.length > 3 ? iv[3] : 10))], lastRoot + 10, lo, hi); break;
+          case '6': note = nearestPc([pc(root + 9)], lastRoot + 9, lo, hi); break;
+          case '8': note = lastRoot + 12 <= hi ? lastRoot + 12 : lastRoot; v = 0.95; break;
+          case 'A': { var tg = nearestPc([nx.rootPc], prev, lo, hi); note = tg - 1 >= lo ? tg - 1 : tg + 1; v *= 0.85; break; }
+          case 'N': note = nearestPc([nx.rootPc], prev, lo, hi); break;
+          case 'F': note = nearestPc([pc(nx.rootPc + 7)], prev, lo, hi); break;
+          case 'g': note = prev; v = 0.3; art = 'mute'; break;
+          default: note = rootNote(root);
+        }
+        var len = 1; for (var k = s + 1; k < 64; k++) { var cc = fig.charAt((b * SPB + k) % fig.length); if (cc === '-') len++; else break; }
+        if (ch === 'g') len = 1;
+        var e = { t: t, len: len, note: clamp(note, lo, hi), vel: v }; if (art) e.art = art;
+        out.push(e); prev = e.note;
       }
     }
-    if (spec.model) {
-      var steps = evs.map(function (e) { return { step: Math.round(e.step), len: Math.max(1, Math.round(e.len)), note: e.note, vel: e.vel, art: e.art }; });
-      evs = idiom(ctx, tidOf(spec, ctx), spec.model, steps, IG.rng(baseKey + '|ac|' + spec.model));
-    } else evs.forEach(function (e) { delete e.art; });
-    evs = evs.filter(function (e) { return e.step >= 0 && e.step < STEPS; });
+    return out;
+  }
+  function walkBar(S, sec, b, lo, hi, out, setPrev) {
+    var t0 = b * SPB, c = chordAt(S, sec.t + t0), prev = out.length ? out[out.length - 1].note : 40;
+    var r1 = nearestPc([c.rootPc], prev, Math.max(lo, 31), Math.min(hi, 50));
+    var cEnd = chordAt(S, sec.t + t0 + 12), nx = nextChord(S, cEnd), tgt = nearestPc([nx.rootPc], r1, lo, hi);
+    var sc = chordScalePcs(c.key.root, c.key.scale, c.ch, false);
+    var mid = chordAt(S, sec.t + t0 + 8), n2, n3, n4 = tgt + (tgt > r1 ? -1 : 1);
+    if (mid.rootPc !== c.rootPc) { n3 = nearestPc([mid.rootPc], r1, lo, hi); n2 = n3 + (n3 > r1 ? -1 : 1); }
+    else { n2 = nearestPc([pc(c.rootPc + c.ch.iv[1]), pc(c.rootPc + c.ch.iv[2])], (r1 + n4) / 2, lo, hi); n3 = stepPcs(n2, n4 >= n2 ? 1 : -1, sc); if (n3 === n4) n3 = nearestPc(c.pcs, n2 + 2, lo, hi); }
+    [r1, n2, n3, n4].forEach(function (n, i) { out.push({ t: t0 + i * 4, len: 4, note: clamp(n, lo, hi), vel: i === 0 ? 0.92 : (i === 2 ? 0.85 : 0.8) }); });
+    setPrev(n4);
+  }
+
+  // ---------- Comping / Flächen / Arpeggien ----------
+  var REG = { power: [40, 64], grip: [40, 76], close: [53, 72], shell: [50, 68], triadHi: [60, 77] };
+  function voicing(type, c, prev, reg, hitType) {
+    var root = c.rootPc, iv = c.ch.iv;
+    if (type === 'power') {
+      var n0 = nearestPc([root], prev && prev.length ? prev[0] : reg[0] + 5, reg[0], reg[0] + 11);
+      return hitType === 'm' ? [n0, n0 + 7] : [n0, n0 + 7, n0 + 12];
+    }
+    if (type === 'grip') { var g = gripFor(root, c.ch.q, reg[1]); if (hitType === 'u') g = g.slice(-3); if (hitType === 'm') g = g.slice(0, 2); return g; }
+    if (type === 'shell') {
+      var gp = [pc(root + iv[1]), pc(root + (iv.length > 3 ? iv[3] : (iv[2] === 7 ? 9 : iv[2])))];
+      if (iv.length > 4) gp.push(pc(root + iv[4]));
+      return voiceLead(prev, gp, gp.length, reg[0], reg[1], { minGap: 1, maxSpan: 12 });
+    }
+    var pcs = c.pcs.slice(0, 4), n = Math.min(type === 'triadHi' ? 3 : 4, pcs.length);
+    if (n === 4 && pcs.length >= 4) pcs = [pcs[0], pcs[1], pcs[3], pcs[2]];
+    return voiceLead(prev, pcs, n, reg[0], reg[1], { minGap: 2, maxSpan: type === 'triadHi' ? 10 : 14 });
+  }
+  var HITV = { X: 0.95, x: 0.78, u: 0.62, m: 0.55 };
+  function patternSection(S, sec, pat, type, reg, o) {
+    var out = [], prev = null, L = pat.length;
+    for (var b = 0; b < sec.bars; b++) for (var s = 0; s < SPB; s++) {
+      var ch = pat.charAt((b * SPB + s) % L);
+      if (!HITV[ch]) continue;
+      var t = b * SPB + s, c = chordAt(S, sec.t + t), len = 1;
+      if (ch !== 'm') for (var k = s + 1; k < 64; k++) { if (pat.charAt((b * SPB + k) % L) === '-') len++; else break; }
+      if (c.end - sec.t < t + len) len = Math.max(1, c.end - sec.t - t);
+      var v = voicing(type, c, prev, reg, ch);
+      if (ch !== 'm' && ch !== 'u') prev = v;
+      v.forEach(function (n) { var e = { t: t, len: len, note: n, vel: HITV[ch] * (o && o.velMul || 1) }; if (ch === 'm') e.art = 'mute'; if (len <= 1 && ch !== 'm' && o && o.stacc) e.art = 'stacc'; out.push(e); });
+    }
+    return out;
+  }
+  function padSection(S, sec, reg, o) {
+    var out = [], prev = null;
+    for (var t = 0; t < sec.len;) {
+      var c = chordAt(S, sec.t + t), end = Math.min(sec.len, c.end - sec.t);
+      var v = voiceLead(prev, c.pcs.slice(0, 4), Math.min(4, Math.max(3, c.pcs.length)), reg[0], reg[1], { minGap: 3, minSpan: 9, maxSpan: 22 });
+      v.forEach(function (n) { out.push({ t: t, len: end - t, note: n, vel: (o && o.vel) || 0.5 }); });
+      prev = v; t = end;
+    }
+    return out;
+  }
+  function arpSection(S, sec, cfg, reg) {
+    var out = [], rate = cfg.rate || 2, pat = cfg.pat || '0123', prev = null, idx = 0;
+    for (var t = 0; t < sec.len; t += rate) {
+      var c = chordAt(S, sec.t + t), v = voiceLead(prev, c.pcs.slice(0, 3), 3, reg[0], Math.min(reg[1], reg[0] + 14), { minGap: 2, maxSpan: 12 });
+      prev = v;
+      var tones = v.concat(v.map(function (x) { return x + 12; })).filter(function (x) { return x <= reg[1] + 2; });
+      var d = +pat.charAt(idx++ % pat.length);
+      out.push({ t: t, len: rate, note: tones[Math.min(d, tones.length - 1)], vel: (t % 4 === 0 ? 0.8 : 0.62) });
+    }
+    return out;
+  }
+  function keysSection(S, spec, sec, r) {
+    var def = S.def, k = def.keys, type = k.type, pat = pickOne(r, k[sec.type] || k[sec.mat] || k.verse || 'hold');
+    if (type === 'pad') return padSection(S, sec, [52, 74], { vel: 0.45 });
+    if (type === 'block') { // Zweihand: linke Hand Grundton+Oktave, rechte Hand Akkord (gebrochen oder in Vierteln)
+      var out = [], prev = null;
+      for (var t = 0; t < sec.len;) {
+        var c = chordAt(S, sec.t + t), end = Math.min(sec.len, c.end - sec.t), lh = nearestPc([c.rootPc], 40, 36, 47);
+        out.push({ t: t, len: end - t, note: lh, vel: 0.62 }); if (lh + 12 <= 55 && end - t >= 8) out.push({ t: t, len: end - t, note: lh + 12, vel: 0.5 });
+        var v = voiceLead(prev, c.pcs.slice(0, 3), 3, 55, 72, { minGap: 2, maxSpan: 12 }); prev = v;
+        if (pat === 'arp8') { var ord = [0, 1, 2, 1], q = 0; for (var s = t; s < end; s += 2) { out.push({ t: s, len: 2, note: v[ord[q % 4]], vel: 0.5 + 0.12 * Math.sin(Math.PI * q / 4) }); q++; } }
+        else if (pat === 'quarters') { for (var s2 = t; s2 < end; s2 += 4) v.forEach(function (n) { out.push({ t: s2, len: 4, note: n, vel: s2 % 8 === 0 ? 0.62 : 0.52 }); }); }
+        else v.forEach(function (n) { out.push({ t: t, len: end - t, note: n, vel: 0.55 }); });
+        t = end;
+      }
+      return out;
+    }
+    if (type === 'montuno') { // Montuno: synkopierte Oktav-/Akkordfigur
+      var out2 = [], pv = null, MP = [0, 2, 3, 5, 6, 8, 10, 11, 13, 14];
+      for (var b = 0; b < sec.bars; b++) {
+        MP.forEach(function (s, i) {
+          var t = b * SPB + s, c = chordAt(S, sec.t + t), v = voiceLead(pv, c.pcs.slice(0, 3), 3, 60, 76, { minGap: 2, maxSpan: 12 }); pv = v;
+          var ns = i % 3 === 0 ? [v[0], v[0] + 12] : (i % 3 === 1 ? [v[1], v[2]] : [v[2]]);
+          ns.forEach(function (n) { if (n <= 88) out2.push({ t: t, len: 1, note: n, vel: i % 3 === 0 ? 0.8 : 0.62 }); });
+        });
+      }
+      return out2;
+    }
+    var vt = type === 'comp' ? 'shell' : 'close', reg = type === 'comp' ? REG.shell : [55, 74];
+    return patternSection(S, sec, COMP[pat] || COMP.hold, vt, reg, { stacc: type === 'stab' });
+  }
+  function brassSection(S, spec, sec, r) {
+    var b = S.def.brass, pat = COMP[pickOne(r, b[sec.type] || b[sec.mat] || b.verse)] || COMP.brassFunk;
+    var reg = [58, 79];
+    if (spec.model) { var mr = modelInfo(spec.model).range; reg = [Math.max(mr[0], 52), Math.min(mr[1], 79)]; if (reg[1] - reg[0] < 12) reg = [mr[0], mr[1]]; }
+    if (b.type === 'fanfare') return patternSection(S, sec, pat, 'power', [reg[0], reg[1]], {}).map(function (e) { e.art = e.len <= 2 ? 'stacc' : (e.t % 16 === 0 ? 'accent' : 'legato'); return e; });
+    return patternSection(S, sec, pat, 'triadHi', reg, { stacc: true }).map(function (e) { if (e.t % 8 === 0 || e.vel > 0.9) e.art = 'accent'; return e; });
+  }
+  function droneSection(S, sec) {
+    var k = sec.key, n = fit(k.root + 12, 36, 52);
+    return [{ t: 0, len: sec.len, note: n, vel: 0.55 }, { t: 0, len: sec.len, note: n + 7, vel: 0.4 }];
+  }
+  function hitsSection(S, sec) { // Orchester-/Paukenschläge auf Schwerpunkte, Wirbel vor Einsätzen
+    var out = [], k = sec.key;
+    for (var b = 0; b < sec.bars; b++) {
+      var c = chordAt(S, sec.t + b * SPB), n = nearestPc([c.rootPc], 45, 38, 55);
+      if (b % 2 === 0 || sec.type === 'climax') out.push({ t: b * SPB, len: 4, note: n, vel: b % 4 === 0 ? 1 : 0.85, art: 'accent' });
+      if (sec.type === 'climax' && b % 2 === 1) out.push({ t: b * SPB + 8, len: 2, note: nearestPc([pc(c.rootPc + 7)], n, 38, 55), vel: 0.8 });
+    }
+    if (sec.next && HOOK_TYPES.indexOf(sec.next.type) >= 0) out.push({ t: sec.len - 8, len: 8, note: nearestPc([k.root % 12], 45, 38, 55), vel: 0.9, art: 'trem' });
+    return out;
+  }
+
+  // ---------- Drums ----------
+  function addRow(out, str, note, bars, vmul, shift) {
+    if (!str) return;
+    for (var b = 0; b < bars; b++) for (var s = 0; s < SPB; s++) {
+      var c = str.charAt((b * SPB + s) % str.length), v = VCH[c];
+      if (v) out.push({ t: b * SPB + s + (shift || 0), len: 1, note: note, vel: v * vmul });
+    }
+  }
+  function fillAt(out, t0, len, type, r) {
+    var res = out.filter(function (e) { return e.t < t0 || e.t >= t0 + len || e.note === 0; }), k, n;
+    if (type === 'trip') { n = Math.round(len * 3 / 2); for (k = 0; k < n; k++) res.push({ t: r4(t0 + k * 2 / 3), len: 0.5, note: k >= n - 3 ? 4 : 1, vel: 0.4 + 0.55 * k / Math.max(1, n - 1) }); }
+    else if (type === 'r32') { for (k = 0; k < len - 2; k++) res.push({ t: t0 + k, len: 1, note: 1, vel: 0.45 + 0.3 * k / len }); for (k = 0; k < 4; k++) res.push({ t: t0 + len - 2 + k * 0.5, len: 0.5, note: 1, vel: 0.7 + k * 0.08 }); }
+    else if (type === 'toms') { for (k = 0; k < len; k++) if (k % 2 === 0 || len <= 4) res.push({ t: t0 + k, len: 1, note: k >= len / 2 ? 4 : 1, vel: 0.55 + 0.4 * k / len }); }
+    else if (type === 'flam') { for (k = 0; k < len; k += 2) { if (t0 + k - 0.25 >= 0) res.push({ t: r4(t0 + k - 0.25), len: 0.25, note: 1, vel: 0.35 }); res.push({ t: t0 + k, len: 1, note: 1, vel: 0.7 + 0.3 * k / len }); } }
+    else { for (k = 0; k < len; k++) res.push({ t: t0 + k, len: 1, note: 1, vel: 0.4 + 0.58 * k / Math.max(1, len - 1) }); }
+    return res;
+  }
+  function kitSection(S, spec, sec, r) {
+    var def = S.def, gname = pickOne(r, def.groove[sec.type] || def.groove[sec.mat] || def.groove.verse), g = GR[gname] || GR.pop, out = [];
+    var vm = sec.dyn;
+    addRow(out, g.K, 0, sec.bars, vm, 0); addRow(out, g.S, 1, sec.bars, vm, def.laid || 0); addRow(out, g.H, 2, sec.bars, vm * 0.9, (def.laid || 0) * 0.4); addRow(out, g.O, 3, sec.bars, vm * 0.85, 0);
+    if (sec.type === 'build' || sec.type === 'pre') { // Steigerung: Crescendo, verdichtete Snare im letzten Takt
+      out.forEach(function (e) { if (e.note === 1) e.vel *= 0.55 + 0.45 * e.t / sec.len; });
+      if (sec.type === 'build') { var lb = (sec.bars - 1) * SPB; out = out.filter(function (e) { return !(e.note === 1 && e.t >= lb); }); for (var q = 0; q < SPB; q++) out.push({ t: lb + q, len: 1, note: 1, vel: 0.5 + 0.5 * q / 15 }); }
+    }
+    if (def.hatRolls) for (var hb = 0; hb < sec.bars; hb++) if (r.chance(0.55)) {
+      var st = hb * SPB + r.pick([4, 12]), trip = r.chance(0.4);
+      out = out.filter(function (e) { return !(e.note === 2 && e.t >= st && e.t < st + 4); });
+      for (var h = 0; h < (trip ? 6 : 8); h++) out.push({ t: r4(st + h * (trip ? 2 / 3 : 0.5)), len: 0.5, note: 2, vel: 0.45 + 0.3 * h / 8 });
+    }
+    if (sec.n >= 1 && (sec.type === 'verse' || HOOK_TYPES.indexOf(sec.type) >= 0) && gname !== 'none') { // dosierte Ghost-Variation
+      for (var gb = 1; gb < sec.bars; gb += 2) if (r.chance(0.5)) out.push({ t: gb * SPB + r.pick([7, 9, 11, 15]), len: 1, note: 1, vel: 0.22 });
+    }
+    if (sec.i > 0 && ['chorus', 'drop', 'climax', 'bridge', 'theme', 'solo', 'chorus12'].indexOf(sec.type) >= 0 && gname !== 'none') { // Becken + Kick an Formgrenzen
+      out = out.filter(function (e) { return !(e.t === 0 && (e.note === 2 || e.note === 3)); });
+      out.push({ t: 0, len: 1, note: 3, vel: 1 }); out.push({ t: 0, len: 1, note: 0, vel: 1 });
+    }
+    if (gname !== 'none') {
+      var ft = def.fills, stop = sec.stop || 0;
+      for (var b = 3; b < sec.bars - 1; b += 4) if (r.chance(0.35)) out = fillAt(out, b * SPB + 14, 2, r.pick(ft), r);
+      if (sec.next && !sec.last) {
+        var fl = (sec.next && HOOK_TYPES.indexOf(sec.next.type) >= 0) ? r.pick([4, 8]) : r.pick([2, 4]);
+        out = fillAt(out, sec.len - stop - fl, fl, r.pick(ft), r);
+      }
+    }
+    return out;
+  }
+  function percSection(S, spec, sec, r) {
+    var pn = pickOne(r, S.def.perc[sec.type] || S.def.perc[sec.mat] || null), g = PERC[pn];
+    if (!g) { var pk = Object.keys(S.def.perc); g = (S.def.perc.chorus && HOOK_TYPES.indexOf(sec.type) >= 0) ? PERC[S.def.perc.chorus] : (S.def.perc.verse ? PERC[S.def.perc.verse] : (pk.length ? PERC[S.def.perc[pk[0]]] : PERC.shaker)); }
+    var out = [];
+    addRow(out, g.P, 5, sec.bars, sec.dyn * 0.85, 0); addRow(out, g.T, 4, sec.bars, sec.dyn, 0);
+    return out;
+  }
+
+  // ---------- Vox / FX ----------
+  function voxSection(S, sec, r) {
+    if (!(HOOK_TYPES.indexOf(sec.type) >= 0 || (sec.type === 'verse' && sec.n === 0))) return [];
+    var out = [{ t: 0, len: 6, note: r.int(0, 5), vel: 0.9 }];
+    if (sec.bars >= 8 && r.chance(0.5)) out.push({ t: 4 * SPB, len: 6, note: r.int(0, 5), vel: 0.85 });
+    return out;
+  }
+
+  // ---------- Akustische Idiomatik (Nachbearbeitung) ----------
+  function acousticFinish(S, spec, sec, evs) {
+    var m = spec.model, info = modelInfo(m), rg = info.range, out = [];
+    if (m === 'kit') return evs.map(function (e) { return { t: e.t, len: e.len, note: clamp(Math.round(e.note), 0, 5), vel: e.vel }; });
+    var groups = {};
+    evs.forEach(function (e) { var k = r4(e.t); (groups[k] = groups[k] || []).push(e); });
+    Object.keys(groups).map(Number).sort(function (a, b) { return a - b; }).forEach(function (t) {
+      var g = groups[t].sort(function (a, b) { return a.note - b.note; });
+      var sh = 0; while (g[0].note + sh < rg[0]) sh += 12; while (g[g.length - 1].note + sh > rg[1] && g[0].note + sh - 12 >= rg[0]) sh -= 12;
+      if (info.f === 'wind' && g.length > 3) g = g.slice(-3);
+      if (info.f === 'bow' && m !== 'strings_ens' && g.length > 2) g = [g[0], g[g.length - 1]];
+      g.forEach(function (e) { var o = mixO(e, {}); o.note = fit(e.note + sh, rg[0], rg[1]); out.push(o); });
+    });
+    out.sort(function (a, b) { return a.t - b.t || a.note - b.note; });
+    var quiet = sec.type === 'intro' || (sec.type === 'verse' && sec.n === 0) || sec.type === 'breakdown' || sec.type === 'brk';
+    var tense = sec.type === 'pre' || sec.type === 'build' || sec.type === 'climax';
+    var lastEnd = -10;
+    out.forEach(function (e, i) {
+      var nx = out[i + 1], tied = nx && Math.abs(nx.t - (e.t + e.len)) < 0.01, art = e.art;
+      if (info.f === 'bow') {
+        if (art === 'mute' || art === 'accent') art = null;
+        if (!art) art = (quiet && e.len <= 2 && spec.gen !== 'lead') ? 'pizz' : (e.len >= 8 && tense ? 'trem' : (e.len <= 1 ? 'stacc' : (tied ? 'legato' : null)));
+      } else if (info.f === 'wind') {
+        if (art === 'mute') art = 'stacc';
+        if (!art) art = e.t - lastEnd >= 2 ? (S.def.form === 'ambient' ? 'legato' : 'accent') : (e.len <= 1 ? 'stacc' : (tied ? 'legato' : null));
+      } else if (info.f === 'pluck') {
+        if (spec.gen === 'bass' && !art && i > 0 && Math.abs(e.note - out[i - 1].note) >= 5 && Math.abs(out[i - 1].t + out[i - 1].len - e.t) < 0.01 && IG.rng(S.key + '|sl|' + sec.i + '|' + i).chance(0.25)) art = 'slide';
+        if (e.vel < 0.35 && !art) art = 'mute';
+      }
+      if (art && info.arts.indexOf(art) < 0) art = null;
+      if (art) e.art = art; else delete e.art;
+      lastEnd = Math.max(lastEnd, e.t + e.len);
+    });
+    return out;
+  }
+  function breatheAbs(notes) { // Bläser: keine Phrase länger als 24 Schritte ohne freien Schritt
+    var out = [], ps = 0, pe = -2;
+    notes.slice().sort(function (a, b) { return a.t - b.t; }).forEach(function (e0) {
+      var e = mixO(e0, {}); e.len = Math.min(e.len, 22);
+      var s0 = Math.floor(e.t + 1e-6);
+      if (s0 > pe) ps = s0;
+      else if (Math.ceil(e.t + e.len - 1e-6) - ps > 24) {
+        var cut = s0 - 1;
+        out = out.filter(function (o) { if (o.t + o.len > cut) o.len = r4(cut - o.t); return o.len >= 0.5; });
+        ps = s0;
+      }
+      out.push(e);
+      pe = -2; out.forEach(function (o) { var x = Math.ceil(o.t + o.len - 1e-6); if (x > pe) pe = x; });
+    });
+    return out;
+  }
+
+  // ---------- Abschnitt einer Spur ----------
+  var HARMONIC = ['comp', 'comp2', 'keys', 'pad', 'brass', 'counter', 'arp'];
+  function sectionEvents(S, spec, sec) {
+    var mk = 'sec|' + spec.slot + '|' + (spec.model || '') + '|' + sec.i;
+    if (S.memo[mk]) return S.memo[mk];
+    var def = S.def, g = spec.gen, r = IG.rng((S.salt || S.key) + '|' + g + '|' + spec.slot + '|' + sec.type + '|' + sec.n), evs = [];
+    var reg = spec.reg;
+    switch (g) {
+      case 'kit': evs = kitSection(S, spec, sec, r); break;
+      case 'perc': evs = percSection(S, spec, sec, r); break;
+      case 'bass': evs = bassSection(S, spec, sec, r); break;
+      case 'comp': case 'comp2': {
+        var cfg = g === 'comp' ? def.comp : def.comp2, type = spec.type || cfg.type || 'grip';
+        var pat = COMP[pickOne(r, cfg[sec.type] || cfg[sec.mat] || cfg.verse)] || COMP.hold;
+        var rg2 = reg || REG[type] || REG.grip;
+        if (g === 'comp2' && type !== 'power') rg2 = [rg2[0] + 7, rg2[1] + 7];
+        evs = patternSection(S, sec, pat, type, rg2, { velMul: g === 'comp2' ? 0.9 : 1 });
+        break;
+      }
+      case 'keys': evs = keysSection(S, spec, sec, r); break;
+      case 'pad': evs = padSection(S, sec, reg || [52, 74], { vel: 0.45 }); break;
+      case 'arp': evs = arpSection(S, sec, def.arp, reg || [57, 81]); break;
+      case 'brass': evs = brassSection(S, spec, sec, r); break;
+      case 'drone': evs = droneSection(S, sec); break;
+      case 'hits': evs = hitsSection(S, sec); break;
+      case 'lead': evs = sec.type === 'solo' ? soloSection(S, sec, spec, r) : (sec.type === 'brk' || sec.type === 'build' ? [] : sectionMelody(S, sec, spec).map(function (e) { return mixO(e, {}); })); break;
+      case 'lead2': {
+        if (sec.type === 'solo') { evs = soloSection(S, sec, spec, r); break; }
+        if (sec.type === 'brk' || sec.type === 'build' || sec.type === 'verse' || sec.type === 'pre') break;
+        var mel = sectionMelody(S, sec, spec), mx = 0; mel.forEach(function (e) { mx = Math.max(mx, e.note); });
+        var hi2 = spec.model ? modelInfo(spec.model).range[1] : 91, up = mx + 12 <= hi2 ? 12 : 0;
+        evs = mel.map(function (e) { return { t: e.t, len: e.len, note: e.note + up, vel: e.vel * 0.85 }; });
+        break;
+      }
+      case 'counter': evs = counterSection(S, sec, spec); break;
+      case 'vox': evs = voxSection(S, sec, r); break;
+      default: evs = [];
+    }
+    evs.forEach(function (e) { if (g !== 'kit' && g !== 'perc') e.vel *= sec.dyn; if (sec.type === 'pre' || sec.type === 'build') e.vel *= 0.85 + 0.15 * e.t / sec.len; });
+    // Stopp vor dem Refrain: alle pausieren
+    if (sec.stop && g !== 'fx') {
+      var cut = sec.len - sec.stop;
+      evs = evs.filter(function (e) { return e.t < cut; });
+      evs.forEach(function (e) { if (e.t + e.len > cut) e.len = Math.max(0.25, cut - e.t); });
+    }
+    // Schluss: ausgehaltener Schlussakkord
+    if (sec.last && def.end === 'ring' && g !== 'fx' && g !== 'vox' && g !== 'perc') {
+      var tf = sec.len - (sec.bars >= 2 ? 2 * SPB : SPB), fl = sec.len - tf - 0.5, c = chordAt(S, sec.t + tf);
+      evs = evs.filter(function (e) { return e.t < tf; });
+      evs.forEach(function (e) { if (e.t + e.len > tf) e.len = Math.max(0.25, tf - e.t); });
+      if (g === 'kit') { evs.push({ t: tf, len: 1, note: 3, vel: 1 }); evs.push({ t: tf, len: 1, note: 0, vel: 1 }); }
+      else if (g === 'bass') evs.push({ t: tf, len: fl, note: nearestPc([c.rootPc], 36, def.bassReg[0], def.bassReg[1]), vel: 0.85 });
+      else if (g === 'lead' || g === 'lead2') { var lc = leadCenter(S, spec) + (g === 'lead2' ? 12 : 0); evs.push({ t: tf, len: fl, note: nearestPc([c.rootPc, c.pcs[1]], lc, lc - 7, lc + 7), vel: 0.75 }); }
+      else if (g === 'drone') evs.push({ t: tf, len: fl, note: fit(c.key.root + 12, 36, 52), vel: 0.5 });
+      else if (HARMONIC.indexOf(g) >= 0 || g === 'hits') {
+        var rgF = g === 'hits' ? [38, 55] : (reg || (g === 'pad' ? [52, 74] : [52, 72]));
+        voiceLead(null, c.pcs.slice(0, 4), Math.min(4, c.pcs.length), rgF[0], rgF[1], { minGap: 3 }).forEach(function (n) { evs.push({ t: tf, len: fl, note: n, vel: 0.6 }); });
+      }
+    }
+    if (def.feel === 'triplet') evs.forEach(function (e) { var f = e.t % 4; if (Math.abs(f - 2) < 1e-6) { e.t = r4(e.t + 2 / 3); e.len = Math.max(0.5, r4(e.len - 2 / 3)); } });
+    if (spec.model) { evs = acousticFinish(S, spec, sec, evs); if (isWind(spec.model)) evs = breatheAbs(evs); }
+    else if (spec.kind !== 'drums') evs.forEach(function (e) { delete e.art; });
     S.memo[mk] = evs;
     return evs;
   }
-  function barEvents(S, spec, sec, barInSec) {
-    var cell = variedCell(S, spec, sec, Math.floor(barInSec / 2)), h = (barInSec % 2) * SPB;
-    return cell.filter(function (e) { return e.step >= h && e.step < h + SPB; }).map(function (e) {
-      var o = { t: e.step - h, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; return o;
-    });
-  }
-  // Inhalt einer beliebigen Zeitspanne (absolute Schritte) aus den Formteilen
   function spanEvents(S, spec, t0, t1) {
     var out = [];
-    for (var bar = Math.floor(t0 / SPB); bar * SPB < t1 && bar < S.total; bar++) {
-      var sec = sectionAtBar(S, bar);
-      barEvents(S, spec, sec, bar - sec.start).forEach(function (e) {
-        var t = bar * SPB + e.t;
-        if (t >= t0 && t < t1) { var o = { t: t - t0, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; out.push(o); }
+    S.secs.forEach(function (sec) {
+      if (sec.t + sec.len <= t0 || sec.t >= t1) return;
+      sectionEvents(S, spec, sec).forEach(function (e) {
+        var t = sec.t + e.t;
+        if (t >= t0 - 1e-6 && t < t1) { var o = { t: t - t0, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; out.push(o); }
       });
-    }
+    });
     return out;
-  }
-  function pickupEvents(S, spec, sec, p) {
-    var ctx = cellCtx(S, sec, 0, spec);
-    if (spec.kind === 'drums') {
-      var out = [];
-      for (var k = 0; k < p; k++) out.push({ t: k, len: 1, note: k === p - 1 && p > 2 ? 4 : 1, vel: 0.4 + 0.5 * k / Math.max(1, p - 1) });
-      return out;
-    }
-    var first = barEvents(S, spec, sec, 0).filter(function (e) { return e.t < 2; });
-    var target = first.length ? first[first.length - 1].note : fit(ctx.root, spec.role === 'bass' ? 36 : 62, spec.role === 'bass' ? 47 : 73);
-    if (spec.role === 'bass') { var b = { t: p - 1, len: 1, note: target - 1 >= 28 ? target - 1 : target + 1, vel: 0.75 }; if (spec.model) b.art = 'slide'; return [b]; }
-    return [{ t: 0, len: 2, note: diaShift(target, -2, ctx.root, ctx.sc), vel: 0.7 }, { t: 2, len: p - 2, note: diaShift(target, -1, ctx.root, ctx.sc), vel: 0.8 }];
   }
 
-  // ---------- Clip-Planung ----------
+  // ---------- Arrangement ----------
+  var ARR = {
+    intro: { kit: 0.4, perc: 0.3, bass: 0.5, comp: 0.5, comp2: 0, keys: 0.8, arp: 0.7, pad: 0.9, drone: 1, lead: 0, lead2: 1, counter: 0, brass: 0, hits: 0.5, vox: 0, fx: 1 },
+    verse: { kit: 1, perc: 0.5, bass: 1, comp: 1, comp2: 0.35, keys: 1, arp: 0.6, pad: 0.4, drone: 0.7, lead: 1, lead2: 0, counter: 'v2', brass: 0.25, hits: 0.4, vox: 1, fx: 1 },
+    pre: { kit: 1, perc: 1, bass: 1, comp: 1, comp2: 1, keys: 1, arp: 1, pad: 1, drone: 0.5, lead: 1, lead2: 0, counter: 0.5, brass: 0.5, hits: 1, vox: 0, fx: 1 },
+    chorus: { kit: 1, perc: 1, bass: 1, comp: 1, comp2: 1, keys: 1, arp: 1, pad: 1, drone: 0.5, lead: 1, lead2: 1, counter: 'fin', brass: 1, hits: 1, vox: 1, fx: 1 },
+    bridge: { kit: 0.7, perc: 0.5, bass: 1, comp: 0.6, comp2: 0, keys: 1, arp: 0.7, pad: 1, drone: 0.8, lead: 1, lead2: 0, counter: 1, brass: 0.5, hits: 0.5, vox: 0, fx: 1 },
+    solo: { kit: 1, perc: 1, bass: 1, comp: 1, comp2: 0.5, keys: 1, arp: 0, pad: 0.5, drone: 0.3, lead: 1, lead2: 0, counter: 0, brass: 0.3, hits: 0.3, vox: 0, fx: 1 },
+    brk: { kit: 0, perc: 0.5, bass: 0, comp: 0, comp2: 0, keys: 0.7, arp: 0.5, pad: 1, drone: 1, lead: 0, lead2: 0, counter: 0, brass: 0, hits: 1, vox: 0.3, fx: 1 },
+    outro: { kit: 0.6, perc: 0.4, bass: 0.8, comp: 0.7, comp2: 0, keys: 1, arp: 0.5, pad: 1, drone: 1, lead: 0, lead2: 1, counter: 0, brass: 0, hits: 0.5, vox: 0, fx: 1 },
+    build: { kit: 1, perc: 1, bass: 0.6, comp: 0.6, comp2: 0, keys: 0.6, arp: 1, pad: 1, drone: 0.5, lead: 0, lead2: 0, counter: 0, brass: 0.5, hits: 1, vox: 0.3, fx: 1 },
+    drop: { kit: 1, perc: 1, bass: 1, comp: 1, comp2: 1, keys: 1, arp: 1, pad: 1, drone: 0.5, lead: 1, lead2: 1, counter: 0, brass: 1, hits: 1, vox: 1, fx: 1 },
+    breakdown: { kit: 0, perc: 0.3, bass: 0, comp: 0.3, comp2: 0, keys: 1, arp: 1, pad: 1, drone: 1, lead: 0.6, lead2: 0, counter: 0.6, brass: 0, hits: 0, vox: 0, fx: 1 },
+    theme: { kit: 1, perc: 0.5, bass: 1, comp: 1, comp2: 0, keys: 1, arp: 0, pad: 0.3, drone: 0, lead: 1, lead2: 'n1', counter: 0, brass: 0.5, hits: 0, vox: 0, fx: 1 },
+    chorus12: { kit: 1, perc: 0.5, bass: 1, comp: 1, comp2: 0.5, keys: 1, arp: 0, pad: 0.3, drone: 0, lead: 1, lead2: 'fin', counter: 0, brass: 0.5, hits: 0, vox: 0, fx: 1 },
+    climax: { kit: 1, perc: 1, bass: 1, comp: 1, comp2: 1, keys: 1, arp: 1, pad: 1, drone: 1, lead: 1, lead2: 1, counter: 1, brass: 1, hits: 1, vox: 1, fx: 1 }
+  };
+  function isActive(S, spec, sec) {
+    var g = spec.gen, base = (ARR[sec.type] || ARR.verse)[g];
+    var o = S.def.arr && S.def.arr[sec.type] && S.def.arr[sec.type][g];
+    if (o !== undefined) base = o;
+    if (base === 'v2') base = sec.n >= 1 ? 1 : 0;
+    if (base === 'fin') base = sec.final ? 1 : 0;
+    if (base === 'n1') base = sec.n >= 1 ? 1 : 0;
+    if (typeof base !== 'number') base = 0;
+    if (g === 'vox') base = base > 0 && S.voxOn ? 1 : 0;
+    if (sec.type === 'solo' && (S.def.form === 'jazz' || S.def.form === 'blues') && S.hasLead2) { if (g === 'lead') base = sec.n % 2 === 0 ? 1 : 0; if (g === 'lead2') base = sec.n % 2 === 1 ? 1 : 0; }
+    if (base >= 1) return true;
+    if (base <= 0) return false;
+    return IG.rng(S.key + '|act|' + g + '|' + spec.slot + '|' + sec.type + '|' + sec.n).chance(base);
+  }
+  var CLIP_PREFS = { kit: [4, 8], perc: [4, 8], bass: [4, 8], comp: [4, 8], comp2: [4, 8], keys: [4, 8], arp: [4, 8], pad: [8, 4], drone: [8],
+    lead: [4, 2, 8], lead2: [4, 8], counter: [4, 8], brass: [4, 2], hits: [4, 2], vox: [2] };
+  var INTRO_ORDER = ['pad', 'drone', 'keys', 'arp', 'comp', 'lead2', 'perc', 'hits', 'bass', 'kit'];
   function splitBars(n, prefs, r) {
     var out = [], g = 0;
-    while (n > 0 && g++ < 64) {
-      var c = prefs.filter(function (p) { return p <= n; });
-      var L = c.length ? r.pick(c) : n;
-      out.push(L); n -= L;
-    }
+    while (n > 0 && g++ < 64) { var c = prefs.filter(function (p) { return p <= n; }); var L = c.length ? r.pick(c) : n; out.push(L); n -= L; }
     return out;
   }
-  function planSegments(S, specs) {
-    var present = {}, segs = {};
-    specs.forEach(function (s) { present[s.gen] = true; segs[s.gen] = []; });
-    var actives = S.sections.map(function (sec) {
-      var lay = LAYERS[S.style][sec.part];
-      return lay ? lay.filter(function (g) { return present[g]; }) : specs.map(function (s) { return s.gen; }).filter(function (g) { return g !== 'vox' && g !== 'fx'; });
-    });
-    specs.forEach(function (spec) {
-      if (spec.gen === 'vox' || spec.gen === 'fx') return;
-      var g = spec.gen, lastEnd = 0;
-      S.sections.forEach(function (sec, si) {
-        var list = actives[si], idx = list.indexOf(g);
-        if (idx < 0) return;
-        var prevOn = si > 0 && actives[si - 1].indexOf(g) >= 0, nextOn = si + 1 < S.sections.length && actives[si + 1].indexOf(g) >= 0;
-        var n = list.length, entry = 0, exit = sec.bars, rr = IG.rng(S.key + '|seg|' + g + '|' + si);
-        if (!prevOn && (sec.part === 'I' || sec.part === 'U') && idx > 0) entry = Math.min(sec.bars - 2, 2 * Math.round(idx * sec.bars / (n + 0.5) / 2));
-        else if (!prevOn && sec.bars >= 8 && rr.chance(0.25)) entry = rr.pick([1, 2]);
-        if (sec.part === 'O' && idx > 0) exit = Math.max(entry + 1, sec.bars - Math.round(idx * sec.bars / (n + 1)));
-        entry = Math.max(0, entry);
-        var spans = [[entry, exit]];
-        if (LEADLIKE.indexOf(g) >= 0 && /[ABP]/.test(sec.part) && exit - entry >= 8 && rr.chance(0.5)) { // Atem-/Phrasenpause
-          var mid = entry + rr.pick([4, 6]), gap = rr.pick([1, 2]);
-          if (mid + gap < exit) spans = [[entry, mid], [mid + gap, exit]];
-        }
-        var startStep = (sec.start + entry) * SPB;
-        if (!prevOn && entry === 0 && si > 0 && ['kit', 'lead', 'bass', 'stabs', 'bell', 'arp'].indexOf(g) >= 0 && rr.chance(0.45)) { // Auftakt
-          var p = spec.kind === 'drums' ? rr.pick([2, 4]) : (spec.role === 'bass' ? 2 : 4);
-          if (startStep - p >= lastEnd) segs[g].push({ start: startStep - p, len: p, pickup: true, sec: sec });
-        }
-        spans.forEach(function (sp) {
-          var at = sp[0];
-          splitBars(sp[1] - sp[0], CLIP_PREFS[g] || [4], rr).forEach(function (L) {
-            segs[g].push({ start: (sec.start + at) * SPB, len: L * SPB, sec: sec }); at += L;
-          });
-        });
-        var lastSeg = segs[g][segs[g].length - 1];
-        if (!nextOn && exit === sec.bars && si + 1 < S.sections.length && ['pad', 'strings', 'drone', 'keys', 'bell'].indexOf(g) >= 0 && rr.chance(0.6)) { // Überhang
-          var o = Math.min(rr.pick([1, 2]), S.sections[si + 1].bars - 1);
-          if (o > 0 && lastSeg && !lastSeg.pickup && lastSeg.len / SPB + o <= 8) lastSeg.over = o;
-        }
-        if (lastSeg) lastEnd = lastSeg.start + lastSeg.len + (lastSeg.over || 0) * SPB;
-      });
+  function planSegs(S, spec, specs) {
+    var segs = [], lastEnd = 0, g = spec.gen;
+    S.secs.forEach(function (sec, i) {
+      if (!isActive(S, spec, sec)) return;
+      var prevOn = i > 0 && isActive(S, spec, S.secs[i - 1]), nextOn = i + 1 < S.secs.length && isActive(S, spec, S.secs[i + 1]);
+      var rr = IG.rng(S.key + '|seg|' + g + '|' + spec.slot + '|' + i), entry = 0;
+      if (g === 'vox') { if (sectionEvents(S, spec, sec).length) segs.push({ start: sec.t, len: Math.min(sec.len, 2 * SPB), sec: sec }); return; }
+      if (sec.type === 'intro') {
+        var act = specs.filter(function (s) { return isActive(S, s, sec) && s.gen !== 'fx' && s.gen !== 'vox'; }).map(function (s) { return s.gen; })
+          .sort(function (a, b) { return INTRO_ORDER.indexOf(a) - INTRO_ORDER.indexOf(b); });
+        var idx = act.indexOf(g);
+        if (idx > 0) entry = Math.min(sec.bars - 2, 2 * Math.round(idx * sec.bars / (act.length + 0.5) / 2));
+      } else if (!prevOn && ['comp2', 'counter', 'arp', 'brass', 'perc'].indexOf(g) >= 0 && sec.bars >= 8 && rr.chance(0.3)) entry = rr.pick([1, 2]);
+      entry = Math.max(0, entry);
+      if (!prevOn && i > 0 && entry === 0 && g === 'kit' && rr.chance(0.5)) {
+        var p = rr.pick([2, 4]);
+        if (sec.t - p >= lastEnd && !(S.secs[i - 1].stop)) segs.push({ start: sec.t - p, len: p, pickup: true, sec: sec });
+      }
+      var at = entry, prefs = CLIP_PREFS[g] || [4];
+      if (sec.bars % 4 !== 0 && sec.bars >= 6) prefs = [sec.bars % 4 === 2 ? 2 : sec.bars % 4].concat(prefs);
+      splitBars(sec.bars - entry, prefs, rr).forEach(function (L) { segs.push({ start: sec.t + at * SPB, len: L * SPB, sec: sec }); at += L; });
+      var last = segs[segs.length - 1];
+      if (!nextOn && i + 1 < S.secs.length && ['pad', 'drone', 'keys', 'counter'].indexOf(g) >= 0 && rr.chance(0.5)) {
+        var o = Math.min(rr.pick([1, 2]), S.secs[i + 1].bars - 1);
+        if (o > 0 && last && !last.pickup && last.len / SPB + o <= 8) last.over = o;
+      }
+      if (last) lastEnd = last.start + last.len + (last.over || 0) * SPB;
     });
     return segs;
   }
-  function segEvents(S, spec, seg) {
-    if (seg.pickup) return pickupEvents(S, spec, seg.sec, seg.len);
+  function segNotes(S, spec, seg) {
+    if (seg.pickup) { var o = []; for (var k = 0; k < seg.len; k++) o.push({ t: k, len: 1, note: k === seg.len - 1 && seg.len > 2 ? 4 : 1, vel: 0.45 + 0.45 * k / Math.max(1, seg.len - 1) }); return o; }
     var evs = spanEvents(S, spec, seg.start, seg.start + seg.len);
-    if (seg.over) { // letzte Klänge in den nächsten Teil halten
+    if (seg.over) {
       var end = seg.len, ring = evs.filter(function (e) { return e.t + e.len >= end - 0.01; });
       if (!ring.length && evs.length) { var lt = evs[evs.length - 1].t; ring = evs.filter(function (e) { return e.t === lt; }); }
       ring.forEach(function (e) { e.len = end + seg.over * SPB - 1 - e.t; e.vel = vel(e.vel * 0.9); });
     }
     return evs;
   }
-
-  // ---------- Pool / IDs ----------
-  function idGen(song) {
-    var max = {};
-    function scan(id) { var m = /^([a-z]+)(\d+)$/.exec(String(id)); if (m) max[m[1]] = Math.max(max[m[1]] || 0, +m[2]); }
-    (song.tracks || []).forEach(function (t) { scan(t.id); (t.clips || []).forEach(function (c) { scan(c.id); }); });
-    Object.keys(song.pool || {}).forEach(scan);
-    (song.scenes || []).forEach(function (s) { scan(s.id); });
-    (song.groups || []).forEach(function (g) { scan(g.id); });
-    return function (p) { max[p] = (max[p] || 0) + 1; return p + max[p]; };
-  }
-  function cleanNotes(evs, len, isDrums) {
-    var out = [];
-    evs.forEach(function (e) {
-      var t = r4(e.t); if (!(t >= 0 && t < len)) return;
-      var l = r4(Math.min(Math.max(e.len, 0.25), len - t)); if (!(l > 0)) return;
-      var n = Math.round(e.note); n = isDrums ? clamp(n, 0, 5) : clamp(n, 0, 127);
-      var o = { t: t, len: l, note: n, vel: vel(e.vel) };
-      if (e.art && e.art !== 'norm') o.art = e.art;
-      out.push(o);
-    });
-    var seen = {};
-    out = out.filter(function (e) { var k = e.t + ':' + e.note; if (seen[k]) return false; seen[k] = 1; return true; });
-    return out.sort(function (a, b) { return a.t - b.t || a.note - b.note; });
-  }
-  function breatheAbs(notes) { // Bläser: keine Phrase länger als 24 Schritte ohne Lücke (absolut im Clip)
-    var out = [], ps = 0, pe = -1;
-    notes.slice().sort(function (a, b) { return a.t - b.t; }).forEach(function (e0) {
-      var e = mixO(e0, {}); e.len = Math.min(e.len, 22);
-      if (e.t > pe + 1e-6) ps = e.t;
-      else if (e.t + e.len - ps > 24) {
-        out = out.filter(function (o) { if (o.t + o.len > e.t - 1) o.len = r4(e.t - 1 - o.t); return o.len >= 0.5; });
-        ps = e.t;
-      }
-      out.push(e); pe = Math.max(e.t + e.len, ps);
-      out.forEach(function (o) { if (o.t + o.len > pe) pe = o.t + o.len; });
-    });
-    return out;
-  }
-  function isWind(m) { return !!(m && MODELS[m] && MODELS[m].f === 'wind'); }
-  function poolPut(song, cache, nid, trackId, kind, len, notes) {
-    var ck = trackId + '#' + kind + '|' + len + '|' + JSON.stringify(notes);
-    if (cache && cache[ck]) return cache[ck];
-    var id = nid('p');
-    song.pool[id] = { len: len, kind: kind, notes: notes };
-    if (cache) cache[ck] = id;
-    return id;
-  }
-
-  // ---------- Vox & FX ----------
-  function voxSegs(S, r) {
-    var out = [], pr = { march: 0.85, techno: 0.5, funk: 0.6, ambient: 0 }[S.style];
-    S.sections.forEach(function (sec) {
-      if (!/[ABHP]/.test(sec.part)) return;
-      if (!r.chance(sec.rep === 0 && sec.part === 'A' ? Math.min(1, pr + 0.15) : pr)) return;
-      var ctx = cellCtx(S, sec, 0, null), rr = IG.rng(S.key + '|vox|' + sec.i);
-      var ev2 = buildVox(ctx, rr).map(function (e) { return { t: e.step, len: e.len, note: e.note, vel: e.vel }; });
-      if (sec.part === 'P' && rr.chance(0.6)) ev2.push({ t: 16, len: 6, note: rr.int(0, 5), vel: 0.9 });
-      var bars = sec.bars >= 4 ? 2 : 1;
-      ev2 = ev2.filter(function (e) { return e.t < bars * SPB; });
-      if (ev2.length) out.push({ start: sec.start * SPB, len: bars * SPB, notes: ev2, name: 'Ruf' });
-    });
-    return out;
-  }
-  function fxSegs(S, r) {
-    var out = [], lastEnd = 0, secs = S.sections;
-    secs.forEach(function (sec, i) {
-      var k = keyAtT(S.song, sec.start * SPB), next = secs[i + 1];
-      if (i === 0 && (S.style === 'ambient' || S.style === 'techno') && sec.bars >= 4) {
-        var L = Math.min(sec.bars - 2, 8) * SPB;
-        out.push({ start: 0, len: L, notes: [{ t: 0, len: L - 1, note: fit(k.root + 19, 60, 76), vel: 0.5 }], name: 'Sweep', type: 'sweep' });
-        lastEnd = L;
-      }
-      if (next && (/[AP]/.test(next.part) || (next.part === 'U' && sec.part === 'X'))) { // Riser in Steigerungen
-        var R = Math.min(sec.bars, r.pick([2, 4])), st = (sec.start + sec.bars - R) * SPB;
-        if (st >= lastEnd) {
-          var nk = keyAtT(S.song, next.start * SPB);
-          out.push({ start: st, len: R * SPB, notes: [{ t: 0, len: R * SPB - 1, note: fit(nk.root + 24, 60, 76), vel: 0.8 }, { t: R * 8, len: R * 8 - 1, note: fit(nk.root + 31, 64, 84), vel: 0.6 }], name: 'Riser', type: 'riser' });
+  function fxSegs(S) {
+    var out = [], lastEnd = 0;
+    S.secs.forEach(function (sec, i) {
+      var nx = sec.next, k = sec.key;
+      if (nx && (HOOK_TYPES.indexOf(nx.type) >= 0 || nx.type === 'build') && sec.type !== 'intro' || (nx && sec.type === 'build')) {
+        var R = Math.min(sec.bars, sec.type === 'build' ? sec.bars : IG.rng(S.key + '|riser|' + i).pick([2, 4])), st = sec.t + sec.len - R * SPB;
+        if (st >= lastEnd && R > 0) {
+          var nk = nx.key;
+          out.push({ start: st, len: R * SPB, type: 'riser', notes: [{ t: 0, len: R * SPB - 1, note: fit(nk.root + 24, 60, 76), vel: 0.75 }, { t: R * 8, len: R * 8 - 1, note: fit(nk.root + 31, 64, 84), vel: 0.55 }] });
           lastEnd = st + R * SPB;
         }
       }
-      if (i > 0 && /[AP]/.test(sec.part) && (sec.part === 'P' || r.chance(0.7)) && sec.start * SPB >= lastEnd) { // Impact
-        out.push({ start: sec.start * SPB, len: SPB, notes: [{ t: 0, len: 12, note: fit(k.root, 36, 47), vel: 1 }, { t: 0, len: 2, note: fit(k.root + 36, 72, 90), vel: 0.7 }], name: 'Impact', type: 'impact' });
-        lastEnd = (sec.start + 1) * SPB;
+      if (i > 0 && (HOOK_TYPES.indexOf(sec.type) >= 0 || sec.type === 'breakdown') && sec.t >= lastEnd) {
+        out.push({ start: sec.t, len: SPB, type: 'impact', notes: [{ t: 0, len: 12, note: fit(k.root, 36, 47), vel: sec.type === 'breakdown' ? 0.7 : 1 }, { t: 0, len: 2, note: fit(k.root + 36, 72, 90), vel: 0.6 }] });
+        lastEnd = sec.t + SPB;
       }
+    });
+    return out;
+  }
+
+  // ---------- Mix ----------
+  var GEN_ROLE = { kit: 'drums', perc: 'perc', bass: 'bass', comp: 'riff', comp2: 'riff', keys: 'riff', arp: 'riff', pad: 'pad', drone: 'pad', counter: 'lead', lead: 'lead', lead2: 'lead', brass: 'lead', hits: 'lead', vox: 'vox', fx: 'fx' };
+  var GEN_MIX = { kit: [0.9, 0, 0.1, 0], perc: [0.5, 0.3, 0.15, 0], bass: [0.82, 0, 0.03, 0], comp: [0.6, -0.7, 0.1, 0], comp2: [0.55, 0.7, 0.1, 0], keys: [0.55, -0.2, 0.18, 0.05],
+    arp: [0.42, 0.35, 0.2, 0.2], pad: [0.4, 0, 0.35, 0.05], drone: [0.4, 0, 0.4, 0.1], counter: [0.45, -0.35, 0.3, 0.05], lead: [0.74, 0, 0.25, 0.15], lead2: [0.5, 0.15, 0.3, 0.1],
+    brass: [0.55, 0.25, 0.2, 0.05], hits: [0.6, 0, 0.3, 0], vox: [0.55, 0, 0.3, 0.25], fx: [0.4, 0, 0.5, 0.3] };
+  var ROLE_COLOR = { drums: '#d0564b', perc: '#c47a3c', bass: '#3f7fd6', riff: '#d6a23f', lead: '#4fae6c', pad: '#8b67c8', vox: '#c4609a', fx: '#4fb0b0' };
+  function rackFor(spec, def) {
+    var g = spec.gen, fx = [], clean = /^guitar/.test(spec.model || '') || spec.preset === 'Clean-Arpeggio' || spec.preset === 'Akustik-DI';
+    if (g === 'kit') { fx.push({ type: 'comp', params: { threshold: -16, ratio: 4, attack: 8, release: 120, makeup: 3, mix: 0.6 } }); fx.push({ type: 'eq', params: { 'low.freq': 70, 'low.gain': 2, 'high.freq': 9000, 'high.gain': 2 } }); }
+    else if (g === 'perc') fx.push({ type: 'eq', params: { lowcut: 250, 'high.gain': 1.5 } });
+    else if (g === 'bass') { fx.push({ type: 'comp', params: { threshold: -20, ratio: 5, attack: 4, release: 90, makeup: 4 } }); fx.push({ type: 'eq', params: { lowcut: 30, 'mid.freq': 400, 'mid.gain': -2 } }); }
+    else if (g === 'lead') { fx.push({ type: 'eq', params: { lowcut: 150, 'mid.freq': 3000, 'mid.gain': 3, 'mid.q': 1 } }); fx.push({ type: 'comp', params: { threshold: -18, ratio: 3, attack: 12, release: 160, makeup: 2 } });
+      fx.push(def.dub ? { type: 'delay', params: { sync: '1/4.', feedback: 0.55, dirt: 0.5, tone: 2500, mix: 0.25 } } : { type: 'delay', params: { sync: def.delaySync || '1/8.', feedback: 0.32, mix: 0.16 } }); }
+    else if (g === 'lead2' || g === 'counter') { fx.push({ type: 'eq', params: { lowcut: 180, 'mid.freq': 2500, 'mid.gain': 1.5 } }); }
+    else if (g === 'pad' || g === 'drone') fx.push({ type: 'eq', params: { lowcut: 180, 'mid.freq': 700, 'mid.gain': -3 } });
+    else if (g === 'comp' || g === 'comp2') {
+      fx.push({ type: 'eq', params: { lowcut: (spec.type || def.comp.type) === 'power' ? 90 : 120, 'mid.freq': 450, 'mid.gain': -2, 'high.gain': 1 } });
+      if (def.id === 'funk' || def.id === 'disco') fx.push({ type: 'phaser', params: { rate: 0.5, mix: 0.35 } });
+      else if (def.dub) fx.push({ type: 'delay', params: { sync: '1/4.', feedback: 0.6, dirt: 0.5, tone: 2500, mix: 0.3 } });
+      else if (clean) fx.push({ type: 'chorus', params: { mix: 0.3 } });
+    } else if (g === 'keys') fx.push({ type: 'eq', params: { lowcut: 100, 'mid.freq': 500, 'mid.gain': -1.5 } });
+    else if (g === 'arp') { fx.push({ type: 'eq', params: { lowcut: 200 } }); fx.push({ type: 'delay', params: { sync: '1/8.', feedback: 0.35, mix: 0.2 } }); if (clean) fx.push({ type: 'chorus', params: { mix: 0.3 } }); }
+    else if (g === 'brass' || g === 'hits') { fx.push({ type: 'eq', params: { lowcut: g === 'hits' ? 40 : 150 } }); fx.push({ type: 'comp', params: { threshold: -14, ratio: 2.5, attack: 15, release: 150 } }); }
+    else if (g === 'fx') { fx.push({ type: 'filter', params: { type: 'bp', cutoff: 1200, reso: 0.5, 'lfo.depth': 0.15 } }); fx.push({ type: 'reverb', params: { type: 'halle', size: 2.2, mix: 0.45 } }); }
+    var pre = presetObj(spec.dev === 'acoustic' ? 'acoustic' : spec.dev, spec.preset);
+    var base = pre && pre.fx ? cp(pre.fx) : [];
+    return fxOk(base.concat(fx)).slice(0, 6);
+  }
+  var FX_SYNTH = { 'noise.level': 0.75, 'osc1.level': 0.35, 'osc2.level': 0.2, 'filter.type': 'bp', 'filter.cutoff': 900, 'filter.reso': 0.55, 'aenv.a': 600, 'aenv.r': 2500, 'lfo.filter': 0.1 };
+  function resolveSpecs(def, acoustic, r) {
+    var eff = acoustic > 0 ? acoustic + def.acBias : -9, out = [], slot = {};
+    def.tracks.forEach(function (t) {
+      if (t.gen === 'fx' && !def.fx) return;
+      if (t.gen === 'vox' && !(def.vox > 0)) return;
+      var j = r() * 0.15, s = mixO(t, {});
+      s.slot = t.gen + (slot[t.gen] = (slot[t.gen] || 0) + 1);
+      s.params = mixO({}, t.params || {});
+      if (t.gen === 'kit') { if (acoustic > 0 && eff >= (t.acTh != null ? t.acTh : 0.3) + j) s.preset = t.acPreset; s.dev = 'drum'; }
+      else if (t.ac && ((t.core && acoustic > 0) || eff >= t.acTh + j)) { s.dev = 'acoustic'; s.model = t.ac; s.preset = AC_PRESET[t.ac]; s.params = mixO(s.params, { model: t.ac }); }
+      if (t.gen === 'fx') s.params = mixO(FX_SYNTH, s.params);
+      s.kind = (t.gen === 'kit' || t.gen === 'perc') ? 'drums' : 'notes';
+      s.role = GEN_ROLE[t.gen] || 'lead';
+      if (s.dev !== 'acoustic') delete s.params.model;
+      s.preset = presetName(s.dev, s.preset);
+      s.params = cleanParams(s.dev, s.params);
+      if (s.model) s.params.model = s.model;
+      var mx = GEN_MIX[t.gen] || [0.6, 0, 0.15, 0];
+      s.volume = t.vol != null ? t.vol : mx[0]; s.pan = t.pan != null ? t.pan : mx[1];
+      s.sends = { hall: clamp((t.hall != null ? t.hall : mx[2]) + (def.master.reverb - 0.25) * 0.4, 0, 1), echo: clamp(t.echo != null ? t.echo : mx[3] + (def.dub && (t.gen === 'comp' || t.gen === 'lead') ? 0.3 : 0), 0, 1) };
+      s.group = (t.gen === 'kit' || t.gen === 'perc' || t.gen === 'hits') ? 'D' : ((t.gen === 'comp' || t.gen === 'comp2') && s.dev === 'guitar' ? 'G' : null);
+      out.push(s);
     });
     return out;
   }
 
   // ---------- Automation ----------
   function addLane(owner, target, pts) {
-    if (!pts.length) return;
+    if (!pts || pts.length < 2) return;
     pts.sort(function (a, b) { return a.t - b.t; });
     var clean = [];
     pts.forEach(function (p) {
       var q = { t: r4(Math.max(0, p.t)), v: r4(clamp(p.v, 0, 1)) }; if (p.curve) q.curve = p.curve;
-      if (clean.length && clean[clean.length - 1].t === q.t) clean[clean.length - 1] = q; else clean.push(q);
+      if (clean.length && Math.abs(clean[clean.length - 1].t - q.t) < 1e-6) clean[clean.length - 1] = q; else clean.push(q);
     });
     owner.automation = owner.automation || [];
+    if (owner.automation.some(function (l) { return l.target === target; })) return;
     owner.automation.push({ target: target, points: clean });
   }
   function automate(song, S, specs, tracks, fxInfo) {
-    var secs = S.sections, end = S.total * SPB;
-    var brk = secs.filter(function (s) { return s.part === 'X' || s.part === 'H'; });
-    var peak = secs.filter(function (s) { return s.part === 'P'; })[0];
-    var outro = secs[secs.length - 1];
-    var firstMain = secs.filter(function (s) { return /[ABP]/.test(s.part); })[0] || secs[0];
+    var end = S.total * SPB, def = S.def;
     tracks.forEach(function (tr, i) {
       var spec = specs[i];
       if (!tr.clips.length) return;
       var t0 = tr.clips[0].start, lc = tr.clips[tr.clips.length - 1], tEnd = lc.start + lc.len;
       var cut = tr.device === 'synth' ? 'filter.cutoff' : (tr.device === 'rompler' ? 'flt.cutoff' : null);
-      if (cut && hasParam(tr.device, cut) && ['bass', 'pad', 'acid', 'drone', 'arp', 'lead', 'stab'].indexOf(spec.gen) >= 0) { // Filterfahrten
-        var b = normParam(tr.device, tr.preset, tr.params, cut, 0.5), pts = [];
-        var lo = clamp(b - 0.22, 0, 1), hi = clamp(b + (spec.gen === 'acid' ? 0.3 : 0.15), 0, 1);
-        pts.push({ t: t0, v: lo, curve: 'exp' });
-        if (firstMain.start * SPB > t0) pts.push({ t: firstMain.start * SPB, v: b });
-        brk.forEach(function (s) { pts.push({ t: s.start * SPB, v: lo }); pts.push({ t: (s.start + s.bars) * SPB - 1, v: b, curve: 'exp' }); });
-        if (spec.gen === 'acid') secs.forEach(function (s) { if (s.part === 'S' || s.part === 'B') { pts.push({ t: s.start * SPB, v: b }); pts.push({ t: (s.start + s.bars) * SPB - 2, v: hi, curve: 'exp' }); } });
-        if (peak) { pts.push({ t: peak.start * SPB, v: hi }); pts.push({ t: (peak.start + peak.bars) * SPB - 1, v: hi }); }
-        if (outro !== peak) pts.push({ t: end - 1, v: lo });
-        addLane(tr, 'param:' + cut, pts.filter(function (p) { return p.t >= 0 && p.t < end; }));
-      }
-      if ((spec.gen === 'pad' || spec.gen === 'drone' || spec.gen === 'strings') && t0 < SPB * 8) { // Einblenden
-        addLane(tr, 'volume', [{ t: t0, v: 0 }, { t: t0 + SPB * Math.min(4, secs[0].bars), v: tr.volume, curve: 'exp' }].concat(
-          tEnd >= end - SPB ? [{ t: outro.start * SPB, v: tr.volume }, { t: end - 1, v: 0 }] : []));
-      } else if (tEnd >= end - SPB) { // Ausblenden am Ende
-        addLane(tr, 'volume', [{ t: outro.start * SPB, v: tr.volume }, { t: end - 1, v: 0 }]);
-      }
-      if (LEADLIKE.indexOf(spec.gen) >= 0 || spec.gen === 'pad' || spec.gen === 'strings') { // Hall-Schwaden vor Breaks
-        var h = tr.sends.hall, hp = [];
-        brk.forEach(function (s) {
-          if (s.start < 2) return;
-          hp.push({ t: (s.start - 2) * SPB, v: h }); hp.push({ t: s.start * SPB, v: Math.min(1, h + 0.4), curve: 'exp' });
-          hp.push({ t: (s.start + s.bars) * SPB - 1, v: Math.min(1, h + 0.3) }); hp.push({ t: (s.start + s.bars) * SPB, v: h });
+      if (cut && hasParam(tr.device, cut) && ['bass', 'pad', 'arp', 'lead', 'drone', 'comp', 'keys'].indexOf(spec.gen) >= 0 && spec.gen !== 'fx') {
+        var b = normParam(tr.device, tr.preset, tr.params, cut, 0.5), lo = clamp(b - 0.2, 0, 1), hi = clamp(b + 0.12, 0, 1), pts = [{ t: t0, v: lo, curve: 'exp' }];
+        S.secs.forEach(function (s) {
+          if (s.t < t0) return;
+          if (s.type === 'pre' || s.type === 'build') { pts.push({ t: s.t, v: lo, curve: 'exp' }); pts.push({ t: s.t + s.len - 1, v: hi }); }
+          else if (HOOK_TYPES.indexOf(s.type) >= 0) pts.push({ t: s.t, v: hi });
+          else if (s.type === 'breakdown' || s.type === 'brk' || s.type === 'intro') pts.push({ t: s.t, v: lo });
+          else pts.push({ t: s.t, v: b });
         });
-        if (hp.length) addLane(tr, 'send.hall', hp);
+        addLane(tr, 'param:' + cut, pts);
+      }
+      var fadeEnd = def.end === 'fade' && tEnd >= end - SPB;
+      if ((spec.gen === 'pad' || spec.gen === 'drone' || spec.gen === 'keys' || spec.gen === 'arp') && t0 < SPB * 8) {
+        var vp = [{ t: t0, v: 0 }, { t: t0 + SPB * Math.min(4, S.secs[0].bars), v: tr.volume, curve: 'exp' }];
+        if (fadeEnd) { var os = S.secs[S.secs.length - 1]; vp.push({ t: os.t, v: tr.volume }); vp.push({ t: end - 1, v: 0 }); }
+        addLane(tr, 'volume', vp);
+      } else if (fadeEnd) { var oo = S.secs[S.secs.length - 1]; addLane(tr, 'volume', [{ t: oo.t, v: tr.volume }, { t: end - 1, v: 0 }]); }
+      if (['lead', 'lead2', 'pad', 'counter', 'keys'].indexOf(spec.gen) >= 0) {
+        var h = tr.sends.hall, hp = [];
+        S.secs.forEach(function (s) {
+          if (!(s.type === 'brk' || s.type === 'breakdown' || s.type === 'bridge') || s.start < 2) return;
+          hp.push({ t: s.t - 2 * SPB, v: h }); hp.push({ t: s.t, v: Math.min(1, h + 0.35), curve: 'exp' }); hp.push({ t: s.t + s.len - 1, v: Math.min(1, h + 0.25) }); hp.push({ t: s.t + s.len, v: h });
+        });
+        addLane(tr, 'send.hall', hp);
       }
       if (spec.gen === 'fx') {
         var fp = [], pp = [], fz = [];
@@ -1784,105 +1533,123 @@ window.IG = window.IG || {};
           for (var x = 0, k = 0; x < f.len - 1; x += SPB / 2, k++) pp.push({ t: f.start + x, v: k % 2 ? 0.8 : 0.2 });
           pp.push({ t: f.start + f.len - 1, v: 0.5 });
         });
-        if (hasParam(tr.device, 'filter.cutoff') && fp.length) addLane(tr, 'param:filter.cutoff', fp);
-        if (pp.length) addLane(tr, 'pan', pp);
-        if (tr.fx.length && tr.fx[0].type === 'filter' && fz.length) addLane(tr, 'fx:0:cutoff', fz);
+        if (hasParam(tr.device, 'filter.cutoff')) addLane(tr, 'param:filter.cutoff', fp);
+        addLane(tr, 'pan', pp);
+        if (tr.fx.length && tr.fx[0].type === 'filter') addLane(tr, 'fx:0:cutoff', fz);
       }
     });
-    var m = song.master; // Master: Drive/Grit zum Finale, Hall im Break
-    if (peak) {
-      var ps = peak.start * SPB, pe = (peak.start + peak.bars) * SPB;
-      addLane(m, 'drive', [{ t: Math.max(0, ps - 2 * SPB), v: m.drive }, { t: ps, v: m.drive + 0.15 }, { t: pe - 1, v: m.drive + 0.15 }, { t: pe, v: m.drive }]);
-      addLane(m, 'grit', [{ t: Math.max(0, ps - 2 * SPB), v: m.grit }, { t: ps, v: m.grit + 0.2 }, { t: pe, v: m.grit }]);
+    var m = song.master, hooks = S.secs.filter(function (s) { return HOOK_TYPES.indexOf(s.type) >= 0; });
+    if (def.masterAuto && hooks.length) {
+      var dp = [{ t: 0, v: m.drive }], gp = [{ t: 0, v: m.grit }];
+      hooks.forEach(function (s) { if (s.t < SPB) return; dp.push({ t: s.t - SPB, v: m.drive }); dp.push({ t: s.t, v: m.drive + (s.final ? 0.15 : 0.08) }); dp.push({ t: s.t + s.len - 1, v: m.drive + (s.final ? 0.15 : 0.08) }); dp.push({ t: s.t + s.len, v: m.drive });
+        gp.push({ t: s.t - SPB, v: m.grit }); gp.push({ t: s.t, v: m.grit + 0.12 }); gp.push({ t: s.t + s.len - 1, v: m.grit + 0.12 }); gp.push({ t: s.t + s.len, v: m.grit }); });
+      addLane(m, 'drive', dp.filter(function (p) { return p.t < end; })); addLane(m, 'grit', gp.filter(function (p) { return p.t < end; }));
     }
+    var brk = S.secs.filter(function (s) { return s.type === 'brk' || s.type === 'breakdown'; });
     if (brk.length) {
-      var rp = [];
-      brk.forEach(function (s) { rp.push({ t: Math.max(0, s.start * SPB - SPB), v: m.reverb }); rp.push({ t: s.start * SPB, v: m.reverb + 0.25 }); rp.push({ t: (s.start + s.bars) * SPB - 1, v: m.reverb + 0.25 }); rp.push({ t: (s.start + s.bars) * SPB, v: m.reverb }); });
-      addLane(m, 'reverb', rp);
+      var rp = [{ t: 0, v: m.reverb }];
+      brk.forEach(function (s) { rp.push({ t: Math.max(1, s.t - SPB), v: m.reverb }); rp.push({ t: s.t, v: m.reverb + 0.2 }); rp.push({ t: s.t + s.len - 1, v: m.reverb + 0.2 }); rp.push({ t: s.t + s.len, v: m.reverb }); });
+      addLane(m, 'reverb', rp.filter(function (p) { return p.t < end; }));
     }
   }
 
-  // ---------- Öffentliche API ----------
-  function randomSeed() {
-    var s = '';
-    while (s.length < 6) s += Math.random().toString(36).slice(2);
-    return s.slice(0, 6);
+  // ---------- Pool / IDs ----------
+  function idGen(song) {
+    var max = {};
+    function scan(id) { var mm = /^([a-z]+)(\d+)$/.exec(String(id)); if (mm) max[mm[1]] = Math.max(max[mm[1]] || 0, +mm[2]); }
+    (song.tracks || []).forEach(function (t) { scan(t.id); (t.clips || []).forEach(function (c) { scan(c.id); }); });
+    Object.keys(song.pool || {}).forEach(scan); (song.scenes || []).forEach(function (s) { scan(s.id); }); (song.groups || []).forEach(function (g) { scan(g.id); });
+    return function (p) { max[p] = (max[p] || 0) + 1; return p + max[p]; };
   }
-  function pickScale(r, cfg, darkness) {
-    var list = r() < darkness ? cfg.scales.dark : cfg.scales.light;
-    return r.pick(list);
+  function cleanNotes(evs, len, isDrums) {
+    var out = [];
+    evs.forEach(function (e) {
+      var t = r4(e.t); if (!(t >= 0 && t < len)) return;
+      var l = r4(Math.min(Math.max(e.len, 0.25), len - t)); if (!(l > 0)) return;
+      var n = Math.round(e.note); n = isDrums ? clamp(n, 0, 5) : clamp(n, 0, 127);
+      var o = { t: t, len: l, note: n, vel: vel(e.vel) }; if (e.art && e.art !== 'norm') o.art = e.art;
+      out.push(o);
+    });
+    var seen = {};
+    out = out.filter(function (e) { var k = e.t + ':' + e.note; if (seen[k]) return false; seen[k] = 1; return true; });
+    return out.sort(function (a, b) { return a.t - b.t || a.note - b.note; });
   }
+  function poolPut(song, cache, nid, trackId, kind, len, notes) {
+    var ck = trackId + '#' + kind + '|' + len + '|' + JSON.stringify(notes);
+    if (cache && cache[ck]) return cache[ck];
+    var id = nid('p'); song.pool[id] = { len: len, kind: kind, notes: notes };
+    if (cache) cache[ck] = id;
+    return id;
+  }
+
+  // ---------- generate ----------
+  function randomSeed() { var s = ''; while (s.length < 6) s += Math.random().toString(36).slice(2); return s.slice(0, 6); }
 
   function generate(opts) {
     opts = opts || {};
     var seed = (opts.seed === undefined || opts.seed === null || opts.seed === '') ? randomSeed() : String(opts.seed);
     var style = opts.style;
-    if (!CFG[style]) style = IG.rng(seed + '|style').pick(['march', 'techno', 'funk', 'ambient']);
-    var cfg = CFG[style];
-    var intensity = clamp(num(opts.intensity, 0.6), 0, 1), darkness = clamp(num(opts.darkness, 0.6), 0, 1);
-    var acoustic = clamp(num(opts.acoustic, 0.35), 0, 1);
-    var key = seed + '|' + style, r = IG.rng(key + '|song'), br = STYLES[style].bpm;
-    var bpmRand = r.int(br[0], br[1]);
-    var bpm = (opts.bpm !== undefined && opts.bpm !== null && opts.bpm !== '' && isFinite(+opts.bpm))
-      ? clamp(Math.round(+opts.bpm), 40, 240) : clamp(bpmRand + Math.round((intensity - 0.5) * 4), br[0], br[1]);
-    var scaleName = pickScale(r, cfg, darkness);
-    if (!scales()[scaleName]) scaleName = 'minor';
-    var root = r.int(33, Math.max(36, 43 - Math.round(darkness * 6)));
-    var swing = Math.round((cfg.swing[0] + r() * (cfg.swing[1] - cfg.swing[0])) * 100) / 100;
-
-    var secs = planForm(style, bpm, IG.rng(key + '|form'));
+    if (!STYLE_DEFS[style]) style = IG.rng(seed + '|style').pick(STYLE_LIST.map(function (d) { return d.id; }));
+    var def = STYLE_DEFS[style];
+    var intensity = clamp(num(opts.intensity, 0.6), 0, 1), darkness = clamp(num(opts.darkness, 0.6), 0, 1), acoustic = clamp(num(opts.acoustic, 0.35), 0, 1);
+    var key = seed + '|' + style, r = IG.rng(key + '|song');
+    var bpmRand = r.int(def.bpm[0], def.bpm[1]);
+    var bpm = (opts.bpm !== undefined && opts.bpm !== null && opts.bpm !== '' && isFinite(+opts.bpm)) ? clamp(Math.round(+opts.bpm), 40, 240)
+      : clamp(bpmRand + Math.round((intensity - 0.5) * 6), def.bpm[0], def.bpm[1]);
+    var pMin = def.modes === 'min' ? 1 : (def.modes === 'maj' ? 0 : clamp(0.15 + darkness * 0.75, 0, 1));
+    var mode = r() < pMin ? 'min' : 'maj';
+    var list = mode === 'min' ? def.minScales : def.majScales;
+    var scaleName = list[Math.min(list.length - 1, Math.floor(clamp(darkness + (r() - 0.5) * 0.5, 0, 0.999) * list.length))];
+    if (!scales()[scaleName]) scaleName = mode === 'min' ? 'minor' : 'major';
+    var root = r.int(33, mode === 'maj' ? 45 : Math.max(36, 44 - Math.round(darkness * 6)));
+    var swing = Math.round((def.swing[0] + r() * (def.swing[1] - def.swing[0])) * 100) / 100;
+    var secs = planForm(def, bpm, IG.rng(key + '|form'));
     var total = secs[secs.length - 1].start + secs[secs.length - 1].bars;
+    var keys = [{ t: 0, root: root, scale: scaleName }];
+    var fin = secs.filter(function (s) { return s.final; })[0], rk = IG.rng(key + '|keys');
+    if (fin && fin.t > 0 && (def.form === 'song' || def.form === 'loop' || def.form === 'trailer') && rk.chance(def.rueck)) keys.push({ t: fin.t, root: root + rk.pick([1, 2, 2]), scale: scaleName });
+    var tempo = [{ t: 0, bpm: bpm }], rt = IG.rng(key + '|tempo');
+    if (def.end === 'ring' && rt.chance(def.rit)) { var rb = Math.min(secs[secs.length - 1].bars, rt.pick([2, 4])); tempo.push({ t: (total - rb) * SPB, bpm: bpm }); tempo.push({ t: total * SPB - 1, bpm: Math.round(bpm * 0.84), ramp: true }); }
+    var M = def.master;
     var song = {
-      version: 2, title: makeTitle(IG.rng(key + '|title')), seed: seed, style: style, swing: swing,
-      gen: { version: 2, intensity: intensity, darkness: darkness, acoustic: acoustic, tracks: {} },
-      lengthBars: total,
-      tempo: planTempo(style, secs, bpm, IG.rng(key + '|tempo'), total),
-      keys: planKeys(style, secs, root, scaleName, IG.rng(key + '|keys')),
-      markers: secs.map(function (s) { return { t: s.start * SPB, label: s.label, kind: s.kind }; }),
-      master: {
-        drive: r4(clamp(cfg.master.drive + (intensity - 0.5) * 0.2 + darkness * 0.05, 0, 0.8)),
-        reverb: r4(clamp(cfg.master.reverb + (darkness - 0.5) * 0.1, 0, 0.7)),
-        delay: style === 'ambient' ? 0.45 : 0.3, grit: style === 'march' ? 0.6 : (style === 'techno' ? 0.5 : 0.35),
-        tape: style === 'funk' ? 0.55 : 0.4, width: style === 'ambient' ? 0.7 : 0.5,
-        pump: style === 'techno' ? 0.5 : (style === 'ambient' ? 0.1 : 0.3), humanize: style === 'funk' ? 0.65 : (style === 'techno' ? 0.25 : 0.5),
-        automation: []
-      },
+      version: 2, title: makeTitle(IG.rng(key + '|title'), def.kind), seed: seed, style: style, swing: swing,
+      gen: { version: 3, intensity: intensity, darkness: darkness, acoustic: acoustic, mode: mode, root0: root, tracks: {},
+        form: secs.map(function (s) { var o = { t: s.t, type: s.type, n: s.n }; if (s.final) o.final = true; if (s.stop) o.stop = s.stop; if (s.turn) o.turn = true; return o; }) },
+      lengthBars: total, tempo: tempo, keys: keys,
+      markers: secs.map(function (s) {
+        var ti = TYPE_INFO[s.type], lbl = ti[1];
+        if (s.type === 'verse' || s.type === 'chorus12' || s.type === 'solo' || s.type === 'drop' || s.type === 'theme') lbl += ' ' + (s.n + 1);
+        if (s.final && s.type === 'chorus') lbl = 'Refrain (Finale)';
+        return { t: s.t, label: lbl, kind: ti[0] };
+      }),
+      master: { drive: r4(clamp(M.drive + (intensity - 0.5) * 0.1, 0, 0.8)), reverb: r4(clamp(M.reverb + (darkness - 0.5) * 0.06, 0, 0.75)), delay: M.delay, grit: r4(clamp(M.grit + (darkness - 0.5) * 0.1, 0, 0.85)),
+        tape: M.tape, width: M.width, pump: M.pump, humanize: M.humanize, automation: [] },
       tracks: [], groups: [], pool: {}, scenes: []
     };
     var nid = idGen(song);
-    var specs = planTracks(style, acoustic, darkness, IG.rng(key + '|tracks'));
-    var soloG = SOLO_GEN[style];
-    if (soloG === 'flute' && !specs.some(function (s) { return s.gen === 'flute'; })) soloG = 'bell';
-    specs.forEach(function (s) { s.isSolo = s.gen === soloG; });
-    song.gen.solo = soloG;
-    var groupIds = {};
-    if (specs.some(function (s) { return s.group === 'D'; })) { groupIds.D = nid('g'); song.groups.push({ id: groupIds.D, name: 'Drums', volume: 0.9, pan: 0, mute: false, solo: false, fx: [], out: 'master' }); }
-    if (specs.some(function (s) { return s.group === 'G'; })) { groupIds.G = nid('g'); song.groups.push({ id: groupIds.G, name: 'Gitarren', volume: 0.85, pan: 0, mute: false, solo: false, fx: [], out: 'master' }); }
-
-    var S = songCtx(song, '');
-    var segs = planSegments(S, specs);
+    var specs = resolveSpecs(def, acoustic, IG.rng(key + '|tracks'));
+    var gids = {};
+    if (specs.some(function (s) { return s.group === 'D'; })) { gids.D = nid('g'); song.groups.push({ id: gids.D, name: 'Drums', volume: 0.9, pan: 0, mute: false, solo: false, fx: [], out: 'master' }); }
+    if (specs.some(function (s) { return s.group === 'G'; })) { gids.G = nid('g'); song.groups.push({ id: gids.G, name: 'Gitarren', volume: 0.85, pan: 0, mute: false, solo: false, fx: [], out: 'master' }); }
+    var S = buildCtx(song, '');
+    S.voxOn = true; S.hasLead2 = specs.some(function (x) { return x.gen === 'lead2'; });
     var cache = {}, fxInfo = [];
     var tracks = specs.map(function (spec) {
       var id = nid('t');
-      song.gen.tracks[id] = spec.gen;
-      var tr = { id: id, name: spec.name, role: spec.role, kind: spec.kind, device: spec.device, preset: spec.preset, params: spec.params, fx: spec.fx,
-        volume: spec.volume, pan: spec.pan, mute: false, solo: false, sends: spec.sends, out: spec.group ? groupIds[spec.group] : 'master',
-        color: spec.gen === 'riffR' ? '#c4902f' : ROLE_COLOR[spec.role], clips: [], automation: [] };
-      var list;
-      if (spec.gen === 'vox') list = voxSegs(S, IG.rng(key + '|voxsegs'));
-      else if (spec.gen === 'fx') { list = fxSegs(S, IG.rng(key + '|fxsegs')); fxInfo = list; }
-      else list = segs[spec.gen] || [];
-      list.forEach(function (sg) {
+      song.gen.tracks[id] = spec.slot;
+      var tr = { id: id, name: spec.name, role: spec.role, kind: spec.kind, device: spec.dev, preset: spec.preset, params: spec.params, fx: rackFor(spec, def),
+        volume: spec.volume, pan: spec.pan, mute: false, solo: false, sends: spec.sends, out: spec.group ? gids[spec.group] : 'master',
+        color: spec.gen === 'comp2' ? '#c4902f' : ROLE_COLOR[spec.role], clips: [], automation: [] };
+      var segs = spec.gen === 'fx' ? (fxInfo = fxSegs(S)) : planSegs(S, spec, specs);
+      segs.forEach(function (sg) {
         var len = sg.len + (sg.over || 0) * SPB;
         if (sg.start + len > total * SPB) len = total * SPB - sg.start;
         if (len <= 0) return;
-        var raw = sg.notes || segEvents(S, spec, sg);
-        if (isWind(spec.model)) raw = breatheAbs(raw);
+        var raw = sg.notes || segNotes(S, spec, sg);
         var notes = cleanNotes(raw, len, spec.kind === 'drums');
         if (!notes.length) return;
-        var clip = { id: nid('c'), pool: poolPut(song, cache, nid, id, spec.kind, len, notes), start: sg.start, len: len, offset: 0,
-          name: sg.name || (sg.pickup ? 'Auftakt' : sg.sec.label) };
-        tr.clips.push(clip);
+        tr.clips.push({ id: nid('c'), pool: poolPut(song, cache, nid, id, spec.kind, len, notes), start: sg.start, len: len, offset: 0,
+          name: sg.type === 'riser' ? 'Riser' : (sg.type === 'impact' ? 'Impact' : (sg.pickup ? 'Auftakt' : TYPE_INFO[sg.sec.type][1])) });
       });
       tr.clips.sort(function (a, b) { return a.start - b.start; });
       for (var i = 0; i + 1 < tr.clips.length; i++) if (tr.clips[i].start + tr.clips[i].len > tr.clips[i + 1].start) tr.clips[i].len = tr.clips[i + 1].start - tr.clips[i].start;
@@ -1891,26 +1658,61 @@ window.IG = window.IG || {};
     });
     song.tracks = tracks;
     automate(song, S, specs, tracks, fxInfo);
-    var nameCount = {}; // Szenen: je Formteil eine
-    S.sections.forEach(function (sec) {
-      var a = sec.start * SPB, b = a + sec.bars * SPB, slots = {}, maxLen = 0;
+    // Szenen: je Formteil-Typ eine (erste Wiederkehr), dazu der Schlussrefrain
+    var seenT = {};
+    S.secs.forEach(function (sec) {
+      var tag = sec.type + (sec.final ? 'F' : '');
+      if (seenT[tag] || song.scenes.length >= 10) return;
+      seenT[tag] = 1;
+      var a = sec.t, b = a + sec.len, slots = {}, maxLen = 0;
       tracks.forEach(function (tr) {
         var best = null;
         tr.clips.forEach(function (c) { if (c.start >= a && c.start < b && c.len >= SPB && (!best || c.len > best.len)) best = c; });
         if (best) { slots[tr.id] = best.pool; maxLen = Math.max(maxLen, song.pool[best.pool].len); }
       });
-      nameCount[sec.label] = (nameCount[sec.label] || 0) + 1;
-      song.scenes.push({ id: nid('s'), name: sec.label + (nameCount[sec.label] > 1 ? ' ' + nameCount[sec.label] : ''),
-        bars: clamp(Math.ceil(maxLen / SPB) || 4, 1, 8), slots: slots });
+      song.scenes.push({ id: nid('s'), name: song.markers[sec.i].label, bars: clamp(Math.ceil(maxLen / SPB) || 4, 1, 8), slots: slots });
     });
     if (IG.Song && typeof IG.Song.normalize === 'function') song = IG.Song.normalize(song) || song;
     return song;
   }
 
   // ---------- Teil-Generierung ----------
-  function specFromTrack(song, tr) {
-    var gen = (song.gen && song.gen.tracks && song.gen.tracks[tr.id]) || ROLE_GEN[tr.role] || 'lead';
-    var kind = tr.kind === 'drums' ? 'drums' : 'notes';
+  var VAR_OPS = { kit: ['ghost', 'omit', 'shift'], perc: ['ghost', 'omit'], bass: ['ghost', 'omit', 'octave', 'shift'], comp: ['omit', 'shift', 'ghost'], comp2: ['omit', 'shift'],
+    lead: ['seq', 'answer', 'octave', 'omit', 'shift'], lead2: ['octave', 'omit'], counter: ['seq', 'omit'], arp: ['octave', 'seq', 'omit'], keys: ['shift', 'omit'], brass: ['omit', 'shift'] };
+  function diaShift(n, d, root, sc) {
+    var list = []; for (var k = -20; k <= 30; k++) { var o = Math.floor(k / sc.length); list.push(root - 24 + sc[k - o * sc.length] + 12 * o); }
+    var idx = -1; for (var i = 0; i < list.length; i++) if (list[i] <= n) idx = i;
+    if (idx < 0) return n;
+    return list[clamp(idx + d, 0, list.length - 1)] + (n - list[idx]);
+  }
+  function applyOp(op, evs, key, r, isDrums) {
+    var occ = {}; evs.forEach(function (e) { occ[Math.round(e.t)] = true; });
+    var sc = scaleArr(key.scale);
+    if (op === 'ghost') {
+      if (isDrums) { for (var i = 0; i < r.int(2, 4); i++) evs.push({ t: r.pick([1, 3, 5, 7, 9, 11, 13, 15]) + (r.chance(0.5) ? 16 : 0), len: 1, note: 1, vel: 0.16 + r() * 0.12 }); }
+      else { var cand = evs.filter(function (e) { return e.len >= 2 && !occ[Math.round(e.t + 1)]; }); for (var j = 0; j < Math.min(2, cand.length); j++) { var c = r.pick(cand); evs.push({ t: c.t + 1, len: 1, note: c.note, vel: 0.3, art: 'mute' }); } }
+      return evs;
+    }
+    if (op === 'omit') { var drop = {}; evs.forEach(function (e) { if (e.t > 0 && e.vel < 0.85 && r.chance(0.2)) drop[r4(e.t)] = true; }); return evs.filter(function (e) { return !drop[r4(e.t)] || (isDrums && e.note === 0); }); }
+    if (op === 'shift') { evs.forEach(function (e) { if (e.t % 8 === 0 && e.t > 0 && !occ[e.t - 1] && !(isDrums && e.note === 0) && r.chance(0.5)) { e.t -= 1; e.len += 1; } }); return evs; }
+    if (isDrums) return evs;
+    if (op === 'octave') { evs.forEach(function (e) { if (e.t % 32 >= 16) e.note += e.note + 12 <= 88 ? 12 : -12; }); return evs; }
+    if (op === 'seq') { var dd = r.pick([1, -1, 2]); evs.forEach(function (e) { if (e.t % 32 >= 16) e.note = diaShift(e.note, dd, key.root, sc); }); return evs; }
+    if (op === 'answer') {
+      var first = evs.filter(function (e) { return e.t % 32 < 16; });
+      if (!first.length) return evs;
+      var ans = first.map(function (e) { var o = { t: e.t + 16, len: e.len, note: e.note, vel: e.vel * 0.95 }; if (e.art) o.art = e.art; return o; });
+      var last = ans[ans.length - 1], tonic = fit(key.root, last.note - 6, last.note + 6);
+      ans.forEach(function (e) { if (e.t === last.t) e.note = tonic; });
+      return first.concat(ans);
+    }
+    return evs;
+  }
+  function specFromTrack(song, S, tr) {
+    var slot = (song.gen && song.gen.tracks && song.gen.tracks[tr.id]) || null, base = null;
+    if (slot) { var g0 = String(slot).replace(/\d+$/, ''); S.def.tracks.forEach(function (t) { if (!base && t.gen === g0) base = t; }); if (!base) base = { gen: g0 }; }
+    if (!base) { var rg = { drums: 'kit', perc: 'perc', bass: 'bass', riff: 'comp', lead: 'lead', pad: 'pad', vox: 'vox', fx: 'fx' }[tr.role] || 'lead'; base = { gen: rg }; slot = rg + '1'; }
+    var gen = base.gen, kind = tr.kind === 'drums' ? 'drums' : 'notes';
     if (kind === 'drums' && gen !== 'kit' && gen !== 'perc') gen = tr.role === 'perc' ? 'perc' : 'kit';
     if (kind === 'notes' && (gen === 'kit' || gen === 'perc')) gen = 'lead';
     var model = null;
@@ -1918,38 +1720,15 @@ window.IG = window.IG || {};
       model = tr.params && tr.params.model;
       if (!MODELS[model]) { for (var m in AC_PRESET) if (AC_PRESET[m] === tr.preset) { model = m; break; } }
       if (!MODELS[model]) model = 'piano';
+      if (model === 'kit' && kind === 'notes') model = null;
     }
-    var soloG = (song.gen && song.gen.solo) || SOLO_GEN[CFG[song.style] ? song.style : 'march'];
-    return { gen: gen, role: tr.role || 'lead', kind: kind, device: tr.device, preset: tr.preset, model: model, isSolo: gen === soloG };
+    return mixO(base, { gen: gen, slot: slot || gen + '1', kind: kind, role: tr.role, dev: tr.device, preset: tr.preset, model: model });
   }
-  function clipEvents(song, clip) { // Pool-Inhalt mit Offset/Loop aufgelöst, relativ zum Clip
+  function clipEvents(song, clip) {
     var p = song.pool && song.pool[clip.pool]; if (!p || !(p.len > 0)) return [];
     var off = num(clip.offset, 0), out = [];
     for (var base = -Math.floor(off / p.len) * p.len; base - off < clip.len; base += p.len) {
-      p.notes.forEach(function (e) {
-        var t = base + e.t - off;
-        if (t >= 0 && t < clip.len) { var o = { t: t, len: Math.min(e.len, clip.len - t), note: e.note, vel: e.vel }; if (e.art) o.art = e.art; out.push(o); }
-      });
-    }
-    return out;
-  }
-  function variationOf(S, spec, evs, clip, seed) {
-    var out = [], isDrums = spec.kind === 'drums', ops = OPS[spec.gen] && OPS[spec.gen].length ? OPS[spec.gen] : ['omit', 'shift'];
-    for (var w = 0; w * STEPS < clip.len; w++) {
-      var w0 = w * STEPS, rr = IG.rng(seed + '|var|' + clip.id + '|' + w);
-      var bar = Math.floor((clip.start + w0) / SPB), sec = sectionAtBar(S, bar);
-      var ctx = cellCtx(S, sec, Math.floor((bar - sec.start) / 2), spec);
-      var cell = evs.filter(function (e) { return e.t >= w0 && e.t < w0 + STEPS; }).map(function (e) { var o = { step: e.t - w0, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; return o; });
-      cell = applyOp(rr.pick(ops), cell, ctx, rr, isDrums);
-      if (rr.chance(0.5)) cell = applyOp(rr.pick(ops), cell, ctx, rr, isDrums);
-      if (spec.gen === 'kit' && (w + 1) * STEPS >= clip.len && clip.len >= 8) cell = drumFill(cell, Math.min(rr.pick([2, 4]), clip.len - w0), rr.pick(FILL_TYPES[S.style]), rr);
-      if (spec.model && MODELS[spec.model].f === 'wind') {
-        cell = idiom(ctx, tidOf(spec, ctx), spec.model, cell.map(function (e) { return { step: Math.round(e.step), len: Math.max(1, Math.round(e.len)), note: e.note, vel: e.vel, art: e.art }; }), rr);
-      } else if (spec.model) {
-        var rgm = modelRange(tidOf(spec, ctx), spec.model);
-        cell.forEach(function (e) { e.note = fitIn(e.note, rgm); });
-      } else if (!isDrums) cell.forEach(function (e) { delete e.art; });
-      cell.forEach(function (e) { var o = { t: w0 + e.step, len: e.len, note: e.note, vel: e.vel }; if (e.art) o.art = e.art; out.push(o); });
+      p.notes.forEach(function (e) { var t = base + e.t - off; if (t >= 0 && t < clip.len) { var o = { t: t, len: Math.min(e.len, clip.len - t), note: e.note, vel: e.vel }; if (e.art) o.art = e.art; out.push(o); } });
     }
     return out;
   }
@@ -1959,14 +1738,14 @@ window.IG = window.IG || {};
     (song.scenes || []).forEach(function (s) { for (var k in (s.slots || {})) used[s.slots[k]] = 1; });
     Object.keys(song.pool).forEach(function (k) { if (!used[k]) delete song.pool[k]; });
   }
-  // regenerate(song, { track?, clip?, range?:{t0,t1}, mode:"new"|"variation", seed }) – ersetzt nur das Gewünschte
+  // regenerate(song, { track?, clip?, range?:{t0,t1}, mode:"new"|"variation", seed })
   function regenerate(song, opts) {
     opts = opts || {};
     if (!song || !Array.isArray(song.tracks)) return song;
     song.pool = song.pool || {};
     var mode = opts.mode === 'variation' ? 'variation' : 'new';
     var seed = (opts.seed === undefined || opts.seed === null || opts.seed === '') ? randomSeed() : String(opts.seed);
-    var S = songCtx(song, mode === 'new' ? seed : '');
+    var S = buildCtx(song, mode === 'new' ? seed : ''); S.voxOn = true; S.hasLead2 = true;
     var nid = idGen(song);
     var rg = opts.range && isFinite(+opts.range.t0) && isFinite(+opts.range.t1) && +opts.range.t1 > +opts.range.t0 ? { t0: +opts.range.t0, t1: +opts.range.t1 } : null;
     var targets = [];
@@ -1978,32 +1757,32 @@ window.IG = window.IG || {};
         targets.push({ track: tr, clip: c });
       });
     });
-    if (!targets.length && opts.track && rg && mode === 'new' && !opts.clip) { // leere Spur im Bereich: neuen Clip anlegen
+    if (!targets.length && opts.track && rg && mode === 'new' && !opts.clip) {
       var tr0 = song.tracks.filter(function (t) { return t.id === opts.track; })[0];
       var a = Math.max(0, Math.floor(rg.t0)), b = Math.min(Math.ceil(rg.t1), S.total * SPB);
-      if (tr0 && b > a) {
-        tr0.clips = tr0.clips || [];
-        var nc = { id: nid('c'), pool: null, start: a, len: b - a, offset: 0, name: 'Neu' };
-        tr0.clips.push(nc); tr0.clips.sort(function (x, y) { return x.start - y.start; });
-        targets.push({ track: tr0, clip: nc });
-      }
+      if (tr0 && b > a) { tr0.clips = tr0.clips || []; var nc = { id: nid('c'), pool: null, start: a, len: b - a, offset: 0, name: 'Neu' }; tr0.clips.push(nc); tr0.clips.sort(function (x, y) { return x.start - y.start; }); targets.push({ track: tr0, clip: nc }); }
     }
     targets.forEach(function (tg) {
-      var tr = tg.track, clip = tg.clip, spec = specFromTrack(song, tr), old = clip.pool ? clipEvents(song, clip) : [], fresh;
-      if (mode === 'variation') fresh = variationOf(S, spec, old, clip, seed);
-      else if (spec.gen === 'vox') {
-        var sec = sectionAtBar(S, Math.floor(clip.start / SPB)), vr = IG.rng(seed + '|vox|' + clip.id);
-        fresh = buildVox(mixO(cellCtx(S, sec, 0, spec), { role: 'A', style: S.style === 'ambient' ? 'march' : S.style }), vr).map(function (e) { return { t: e.step, len: e.len, note: e.note, vel: e.vel }; });
+      var tr = tg.track, clip = tg.clip, spec = specFromTrack(song, S, tr), old = clip.pool ? clipEvents(song, clip) : [], fresh;
+      if (mode === 'variation') {
+        fresh = [];
+        var ops = VAR_OPS[spec.gen] || ['omit', 'shift'];
+        for (var w = 0; w * 32 < clip.len; w++) {
+          var rr = IG.rng(seed + '|var|' + clip.id + '|' + w), key = keyAtT(song, clip.start + w * 32);
+          var cell = old.filter(function (e) { return e.t >= w * 32 && e.t < w * 32 + 32; }).map(function (e) { var o = mixO(e, {}); o.t -= w * 32; return o; });
+          cell = applyOp(rr.pick(ops), cell, key, rr, spec.kind === 'drums');
+          if (rr.chance(0.5)) cell = applyOp(rr.pick(ops), cell, key, rr, spec.kind === 'drums');
+          if (spec.gen === 'kit' && (w + 1) * 32 >= clip.len && clip.len >= 8) cell = fillAt(cell, Math.min(32, clip.len - w * 32) - 4, 4, rr.pick(S.def.fills), rr);
+          cell.forEach(function (e) { e.t += w * 32; fresh.push(e); });
+        }
+        if (spec.model) fresh = acousticFinish(S, spec, secAt(S, clip.start), fresh);
+        else if (spec.kind !== 'drums') fresh.forEach(function (e) { delete e.art; });
       } else if (spec.gen === 'fx') {
         var k = keyAtT(song, clip.start), fr = IG.rng(seed + '|fx|' + clip.id);
-        fresh = [{ t: 0, len: clip.len - 1, note: fit(k.root + fr.pick([19, 24, 31]), 60, 84), vel: 0.75 }];
-        if (fr.chance(0.5) && clip.len >= 4) fresh.push({ t: Math.floor(clip.len / 2), len: Math.ceil(clip.len / 2) - 1, note: fit(k.root + 36, 72, 90), vel: 0.5 });
+        fresh = [{ t: 0, len: Math.max(1, clip.len - 1), note: fit(k.root + fr.pick([19, 24, 31]), 60, 84), vel: 0.75 }];
       } else fresh = spanEvents(S, spec, clip.start, clip.start + clip.len);
       var merged = fresh;
-      if (rg) {
-        var inR = function (e) { var t = clip.start + e.t; return t >= rg.t0 && t < rg.t1; };
-        merged = old.filter(function (e) { return !inR(e); }).concat(fresh.filter(inR));
-      }
+      if (rg) { var inR = function (e) { var t = clip.start + e.t; return t >= rg.t0 && t < rg.t1; }; merged = old.filter(function (e) { return !inR(e); }).concat(fresh.filter(inR)); }
       if (isWind(spec.model)) merged = breatheAbs(merged);
       clip.pool = poolPut(song, null, nid, tr.id, spec.kind, clip.len, cleanNotes(merged, clip.len, spec.kind === 'drums'));
       clip.offset = 0;
@@ -2016,6 +1795,8 @@ window.IG = window.IG || {};
     STYLES: STYLES,
     generate: generate,
     regenerate: regenerate,
-    randomSeed: randomSeed
+    randomSeed: randomSeed,
+    // Analysehilfen (Tests/Vorschau): klingender Akkord und Formplan eines Songs
+    _debug: { ctx: function (song) { return buildCtx(song, ''); }, chordAt: chordAt, chordScalePcs: chordScalePcs, defs: STYLE_DEFS }
   };
 })(window.IG);
