@@ -376,8 +376,8 @@ table.keys td:first-child { white-space: nowrap; width: 42%; }
 }
 
 /* ---------- Mobil (≤ 700 px) ---------- */
-.app.mobile { --top-h: 50px; grid-template-rows: var(--top-h) minmax(0, 1fr) 22px; padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
-.app.mobile .topbar { gap: 6px; padding: 0 6px; overflow-x: auto; scrollbar-width: none; }
+.app.mobile { --top-h: 92px; grid-template-rows: var(--top-h) minmax(0, 1fr) 22px; padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
+.app.mobile .topbar { gap: 4px 6px; padding: 4px 6px; flex-wrap: wrap; align-content: center; justify-content: space-between; overflow: hidden; }
 .app.mobile .topbar::-webkit-scrollbar { display: none; }
 .app.mobile .brand-name, .app.mobile .view-seg, .app.mobile .song-title, .app.mobile .mmeter, .app.mobile .tb-sep { display: none; }
 .app.mobile .tb-group.file .ib { width: 34px; height: 34px; flex: none; }

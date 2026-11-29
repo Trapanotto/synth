@@ -185,17 +185,27 @@ window.IG = window.IG || {};
     if (!(IG.Generator && typeof IG.Generator.generate === "function")) throw new Error("Generator (IG.Generator) nicht geladen.");
     let song = IG.Generator.generate(p);
     if (!song.version || song.version < 2) song = Song().migrate(song);
+    // Der bisherige Song merkt sich seinen eigenen Link, bevor er in den Undo-Verlauf wandert
+    if (S.song) { S.song.gen = S.song.gen || {}; if (S.song.gen.hash == null) S.song.gen.hash = S.genHash || ""; }
     UI.setSong(song, label || "Neuer Song");
     writeHash(p);
+    if (S.song) { S.song.gen = S.song.gen || {}; S.song.gen.hash = S.genHash; }   // Link gehört zum Song (bleibt über Undo/Autosave richtig)
     UI.status("Song erzeugt: " + song.title + " · Seed " + p.seed);
+  }
+  // Stil-Auswahl, nach STYLES[k].group gruppiert (ohne group: flache Liste)
+  function styleOptions(st, sel) {
+    const opt = (k) => `<option value="${esc(k)}"${k === sel ? " selected" : ""}>${esc(st[k].label || k)}</option>`;
+    const groups = {}, order = [];
+    Object.keys(st).forEach((k) => { const g = st[k].group || ""; if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(k); });
+    return order.map((g) => (g ? `<optgroup label="${esc(g)}">${groups[g].map(opt).join("")}</optgroup>` : groups[g].map(opt).join(""))).join("");
   }
   UI.newSongDialog = function () {
     const st = (IG.Generator && IG.Generator.STYLES) || {};
     const last = S.lastGen || { seed: randSeed(), style: "random", intensity: 0.6, darkness: 0.6, acoustic: 0.35 };
     const sl = (id, label, v) => `<label class="fld">${label} <output id="${id}O">${Math.round(v * 100)}</output><input type="range" id="${id}" min="0" max="100" value="${Math.round(v * 100)}"></label>`;
     const m = UI.modal("Neuer Song",
-      `<div class="row2"><label class="fld">Stil<select id="gStyle"><option value="random">Zufall</option>${Object.keys(st).map((k) => `<option value="${esc(k)}"${k === last.style ? " selected" : ""}>${esc(st[k].label || k)}</option>`).join("")}</select></label>` +
-      `<label class="fld">Seed<span class="inline"><input type="text" id="gSeed" value="${esc(last.seed)}" maxlength="24" spellcheck="false" autocomplete="off"><button class="ib" id="gDice" title="Zufälliger Seed" aria-label="Zufälliger Seed">${UI.ico("dice")}</button></span></label></div>` +
+      `<div class="row2"><label class="fld">Stil<select id="gStyle"><option value="random">Zufall (alle Stile)</option>${styleOptions(st, last.style)}</select></label>` +
+      `<label class="fld">Seed<span class="inline"><input type="text" id="gSeed" value="${esc(randSeed())}" maxlength="24" spellcheck="false" autocomplete="off"><button class="ib" id="gDice" title="Zufälliger Seed" aria-label="Zufälliger Seed">${UI.ico("dice")}</button></span></label></div>` +
       `<label class="fld">Tempo <output id="gBpmO">${last.bpm ? last.bpm : "Auto"}</output><span class="inline"><input type="range" id="gBpm" min="60" max="180" value="${last.bpm || 120}"><label class="chk"><input type="checkbox" id="gAuto"${last.bpm ? "" : " checked"}> Auto (Stil)</label></span></label>` +
       sl("gInt", "Intensität", last.intensity) + sl("gDark", "Düsternis", last.darkness) + sl("gAc", "Akustik", last.acoustic) +
       (S.dirty ? `<p class="warnbox">Der aktuelle Song wurde bearbeitet. Er wird ersetzt – mit „Rückgängig“ (Strg+Z) kommst du zurück; zur Sicherheit vorher speichern.</p>` : ""),
@@ -258,8 +268,12 @@ window.IG = window.IG || {};
     finally { S.exporting = false; btn.disabled = false; setTimeout(() => { pw.hidden = true; }, 1200); }
   }
   function share() {
-    if (!S.genHash) return UI.status("Dieser Song stammt nicht direkt aus dem Generator – zum Teilen bitte als Projekt speichern.", "warn");
-    const url = location.href;
+    const g = S.song && S.song.gen;
+    const gh = g && g.hash != null ? g.hash : (S.genHash || "");   // ältere Autosaves kennen gen.hash noch nicht
+    if (!gh) return UI.status("Dieser Song stammt nicht direkt aus dem Generator – zum Teilen bitte als Projekt speichern.", "warn");
+    S.genHash = gh;
+    try { history.replaceState(null, "", "#" + gh); } catch (e) { /* */ }
+    const url = location.origin + location.pathname + location.search + "#" + gh;
     const msg = "Link kopiert (Seed + Parameter; eigene Bearbeitungen nur über „Projekt speichern“).";
     if (navigator.share && S.mobile) { navigator.share({ title: S.song.title, url }).catch(() => {}); return; }
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(() => UI.status(msg), () => UI.status("Link: " + url, "warn"));
