@@ -43,7 +43,7 @@
     return [R('send.hall', 'Hall-Send', 'Sends', 0, 1, h), R('send.delay', 'Delay-Send', 'Sends', 0, 1, d),
       R('send.flanger', 'Flanger-Send', 'Sends', 0, 1, f), R('send.crush', 'Crush-Send', 'Sends', 0, 1, c)];
   }
-  var MEL = ['bass', 'riff', 'lead', 'pad'];
+  var MEL = ['bass', 'riff', 'lead', 'pad', 'fx', 'perc'];   // Rollen (v2); perc nur bei kind "notes"
   var PM = IG.PM && typeof IG.PM === 'object' ? IG.PM : null;
 
   // ---------- drum ----------
@@ -196,7 +196,7 @@
   ].concat(sends(0.4, 0.4, 0, 0.6));
 
   var TYPES = {
-    drum: { label: 'Drum-Machine', tracks: ['drums'], params: drumParams },
+    drum: { label: 'Drum-Machine', tracks: ['drums', 'perc'], params: drumParams },
     guitar: { label: 'Gitarren-Rig', tracks: MEL.slice(), params: guitarParams },
     synth: { label: 'Analog-Synth', tracks: MEL.slice(), params: synthParams },
     rompler: { label: 'Workstation', tracks: MEL.slice(), params: romParams },
@@ -342,17 +342,32 @@
   };
 
   // ---------- API ----------
-  function forTrack(trackId) {
+  var MEL_DEV = ['synth', 'guitar', 'rompler', 'acoustic'];
+  function forTrack(role) {
+    if (role === 'drums') return ['drum'];
+    if (role === 'vox') return ['vox'];
     var out = [];
-    for (var k in TYPES) if (TYPES[k].tracks.indexOf(trackId) >= 0) out.push(k);
-    return out.length ? out : ['synth'];
+    for (var k in TYPES) if (TYPES[k].tracks.indexOf(role) >= 0) out.push(k);
+    return out.length ? out : MEL_DEV.slice();
+  }
+  var V1_IDS = { drums: 1, bass: 1, riff: 1, lead: 1, pad: 1, vox: 1 };
+  function roleOf(track) { return track.role || (V1_IDS[track.id] ? track.id : (track.kind === 'drums' ? 'drums' : 'lead')); }
+  function kindOf(track) { return track.kind || (roleOf(track) === 'drums' ? 'drums' : 'notes'); }
+  // Erlaubte Geräte einer Spur (v1: id als Rolle; v2: kind/role)
+  function allowed(track) {
+    if (!track || typeof track !== 'object') return MEL_DEV.slice();
+    if (kindOf(track) === 'drums') return ['drum'];
+    if (roleOf(track) === 'vox') return ['vox'];
+    return MEL_DEV.slice();
   }
   function firstPreset(dev) { var p = PRESETS[dev]; return p ? Object.keys(p)[0] : null; }
-  function legacyFor(trackId, instrument) {
-    var map = LEGACY[trackId];
-    if (map) { if (map[instrument]) return map[instrument]; var k = Object.keys(map)[0]; if (k) return map[k]; }
-    var d = forTrack(trackId)[0];
-    return { device: d, preset: firstPreset(d) };
+  var ROLE_DEF = { perc: { device: 'drum', preset: 'Akustik-Kit' }, fx: { device: 'synth', preset: 'Puls-Arp' } };
+  function legacyFor(track, al) {
+    var role = roleOf(track), map = LEGACY[role] || (kindOf(track) === 'drums' ? LEGACY.drums : null), ins = track.instrument;
+    if (map && map[ins] && al.indexOf(map[ins].device) >= 0) return map[ins];
+    if (ROLE_DEF[role] && al.indexOf(ROLE_DEF[role].device) >= 0) return ROLE_DEF[role];
+    if (map) { var k = Object.keys(map)[0]; if (k && al.indexOf(map[k].device) >= 0) return map[k]; }
+    return { device: al[0], preset: firstPreset(al[0]) };
   }
   function defaults(type) { var Ty = TYPES[type]; return Ty ? fill(Ty.params, {}) : {}; }
   function normFx(list) {
@@ -366,10 +381,10 @@
   // Füllt fehlende Felder; idempotent; mutiert und liefert track
   function resolve(track) {
     if (!track || typeof track !== 'object') return track;
-    var allowed = forTrack(track.id);
-    if (!track.device || allowed.indexOf(track.device) < 0 || !TYPES[track.device]) {
-      var leg = legacyFor(track.id, track.instrument);
-      track.device = allowed.indexOf(leg.device) >= 0 ? leg.device : allowed[0];
+    var al = allowed(track);
+    if (!track.device || al.indexOf(track.device) < 0 || !TYPES[track.device]) {
+      var leg = legacyFor(track, al);
+      track.device = al.indexOf(leg.device) >= 0 ? leg.device : al[0];
       if (!(track.preset && PRESETS[track.device] && PRESETS[track.device][track.preset])) {
         track.preset = leg.device === track.device ? leg.preset : firstPreset(track.device);
       }
@@ -385,7 +400,7 @@
   }
   function applyPreset(track, deviceType, presetName) {
     if (!track || typeof track !== 'object') return track;
-    var dev = TYPES[deviceType] ? deviceType : (track.device && TYPES[track.device] ? track.device : forTrack(track.id)[0]);
+    var dev = TYPES[deviceType] ? deviceType : (track.device && TYPES[track.device] ? track.device : allowed(track)[0]);
     var pre = PRESETS[dev] && PRESETS[dev][presetName];
     track.device = dev;
     track.preset = presetName != null ? presetName : firstPreset(dev);
@@ -403,6 +418,7 @@
     applyPreset: applyPreset,
     defaults: defaults,
     forTrack: forTrack,
+    allowed: allowed,
     fill: fill,
     hasPM: !!PM
   };

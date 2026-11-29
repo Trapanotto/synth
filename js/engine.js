@@ -12,16 +12,20 @@ window.IG = window.IG || {};
     vox: ['robot']
   };
   var DRUM_ROWS = ['kick', 'snare', 'hat', 'ohat', 'tom', 'perc'];
-  var TRACK_IDS = ['drums', 'bass', 'riff', 'lead', 'pad', 'vox'];
-  var LOOKAHEAD = 0.12, TICK_MS = 25, MAX_VOICES = 12, HOLD = 30;
+  var V1_IDS = { drums: 1, bass: 1, riff: 1, lead: 1, pad: 1, vox: 1 };
+  var LOOKAHEAD = 0.12, TICK_MS = 25, POS_MS = 33, MAX_VOICES = 12, HOLD = 30, SLOW_EVERY = 4, OFF_WIN = 0.1;
 
   var STYLE_TRIM = { march: 0.85, techno: 0.95, funk: 1.5, ambient: 1.4 };
-  // Humanize-Profile: j = Streuung ms, late = laid back ms, strum = ms je Akkordton, acc = Akzentgewicht
+  // Humanize-Profile je Rolle: j = Streuung ms, late = laid back ms, strum = ms je Akkordton, acc = Akzentgewicht
   var ROW_H = { kick: { j: 1.5, acc: 0.3 }, snare: { j: 4, acc: 0.4 }, hat: { j: 7, acc: 1.2 }, ohat: { j: 6, acc: 0.6 },
     tom: { j: 5, acc: 0.5 }, perc: { j: 6, acc: 0.6 } };
   var TRK_H = { bass: { j: 2, late: 4, strum: 0, acc: 0.4 }, riff: { j: 3, late: 6, strum: 7, acc: 0.5 },
-    lead: { j: 6, late: 2, strum: 0, acc: 0.3 }, pad: { j: 10, late: 0, strum: 8, acc: 0.1 }, vox: { j: 5, late: 0, strum: 0, acc: 0 } };
+    lead: { j: 6, late: 2, strum: 0, acc: 0.3 }, pad: { j: 10, late: 0, strum: 8, acc: 0.1 }, vox: { j: 5, late: 0, strum: 0, acc: 0 },
+    fx: { j: 4, late: 0, strum: 0, acc: 0.1 }, perc: { j: 5, late: 0, strum: 0, acc: 0.5 } };
   var ROW_PAN = { kick: 0, snare: 0.04, hat: 0.28, ohat: 0.34, tom: 0, perc: -0.3 };
+  var MASTER_DEF = { volume: 1, drive: 0.3, reverb: 0.25, delay: 0.3, grit: 0.5, tape: 0.4, width: 0.5, pump: 0.3, humanize: 0.5 };
+  var MASTER_LABEL = { volume: 'Master-Lautstärke', drive: 'Drive', reverb: 'Hall', delay: 'Echo', grit: 'Grit', tape: 'Tape', width: 'Breite', pump: 'Pumpen', humanize: 'Humanize' };
+  var DUCK = { bass: 0.55, riff: 0.4, pad: 0.65 };   // Sidechain: geduckte Rollen
 
   // ---------- Helfer ----------
   function num(x, d) { return (typeof x === 'number' && isFinite(x)) ? x : d; }
@@ -32,18 +36,6 @@ window.IG = window.IG || {};
     if (IG.Music && typeof IG.Music.midiToFreq === 'function') return IG.Music.midiToFreq(m);
     return 440 * Math.pow(2, (m - 69) / 12);
   }
-  function findTrack(song, id) {
-    var ts = (song && Array.isArray(song.tracks)) ? song.tracks : [];
-    for (var i = 0; i < ts.length; i++) if (ts[i] && ts[i].id === id) return ts[i];
-    return null;
-  }
-  function stepDur(song) { return 60 / clamp(num(song && song.bpm, 120), 20, 400) / 4; }
-  function stepCount(song) { return Math.max(1, Math.round(num(song && song.steps, 32))); }
-  function songDuration(song) {
-    var arr = (song && Array.isArray(song.arrangement)) ? song.arrangement : [];
-    return arr.length * stepCount(song) * stepDur(song);
-  }
-  function mval(song, key, def) { var m = (song && song.master) || {}; return clamp(num(m[key], def), 0, 1); }
   function chain() {
     for (var i = 0; i < arguments.length - 1; i++) arguments[i].connect(arguments[i + 1]);
     return arguments[arguments.length - 1];
@@ -61,16 +53,65 @@ window.IG = window.IG || {};
   }
   function lcg(seed) { var s = (seed >>> 0) || 1; return function () { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
 
-  // Geräte-Parameter (Track-Werte > Geräte-Defaults > Inline-Default)
+  // ---------- Songmodell (IG.Song) ----------
+  function isV2(s) { return !!(s && s.version === 2 && Array.isArray(s.tracks)); }
+  function toV2(song) {
+    if (!song || typeof song !== 'object') return null;
+    var S = IG.Song;
+    if (!S) return isV2(song) ? song : null;
+    try {
+      if (isV2(song)) return (typeof S.normalize === 'function' ? S.normalize(song) : song) || song;
+      return S.migrate(song);
+    } catch (e) { return isV2(song) ? song : null; }
+  }
+  function songDuration(song) {
+    var s = toV2(song);
+    if (!s || !IG.Song) return 0;
+    try { return num(IG.Song.duration(s), 0); } catch (e) { return 0; }
+  }
+  function roleOf(track) { return (track && track.role) || (track && V1_IDS[track.id] ? track.id : (track && track.kind === 'drums' ? 'drums' : 'lead')); }
+  function kindOf(track) { return (track && track.kind) || (roleOf(track) === 'drums' ? 'drums' : 'notes'); }
+  function laneOf(owner, target) {
+    var a = owner && owner.automation;
+    if (!Array.isArray(a)) return null;
+    for (var i = 0; i < a.length; i++) if (a[i] && a[i].target === target && Array.isArray(a[i].points) && a[i].points.length) return a[i];
+    return null;
+  }
+  function laneVal(owner, target, step) {
+    if (step == null || !IG.Song) return undefined;
+    var l = laneOf(owner, target);
+    if (!l) return undefined;
+    var v = IG.Song.autoValue(l, step);
+    return (typeof v === 'number' && isFinite(v)) ? clamp(v, 0, 1) : undefined;
+  }
+  // Normierter Lane-Wert -> Parameterwert (Schema-Eintrag)
+  function denorm(p, v) {
+    if (!p) return v;
+    if (p.type === 'select') { var o = p.options || []; return o.length ? o[clamp(Math.round(v * (o.length - 1)), 0, o.length - 1)].value : p.def; }
+    if (p.type === 'toggle') return v >= 0.5 ? 1 : 0;
+    var mn = num(p.min, 0), mx = num(p.max, 1);
+    if (p.curve === 'log' && mn > 0 && mx > mn) return mn * Math.pow(mx / mn, v);
+    return mn + v * (mx - mn);
+  }
+  var SCHEMA_MAP = {};
+  function schemaEntry(list, cacheKey, id) {
+    var m = SCHEMA_MAP[cacheKey];
+    if (!m) { m = SCHEMA_MAP[cacheKey] = {}; (list || []).forEach(function (p) { if (p && p.id) m[p.id] = p; }); }
+    return m[id] || null;
+  }
+  function devSchema(dev, id) { var T = IG.Devices && IG.Devices.TYPES && IG.Devices.TYPES[dev]; return T ? schemaEntry(T.params, 'd:' + dev, id) : null; }
+  function fxSchema(type, id) { var T = IG.FX && IG.FX.TYPES && IG.FX.TYPES[type]; return T ? schemaEntry(T.params, 'f:' + type, id) : null; }
+
+  // Geräte-Parameter (Automation > Track-Werte > Geräte-Defaults > Inline-Default)
   var DEFC = {};
   function devDefs(dev) {
     if (!DEFC[dev]) DEFC[dev] = (IG.Devices && typeof IG.Devices.defaults === 'function') ? IG.Devices.defaults(dev) : {};
     return DEFC[dev];
   }
   function mkP(trk) {
-    var pr = (trk && trk.params) || {}, d = devDefs(trk && trk.device);
+    var pr = (trk && trk.params) || {}, d = devDefs(trk && trk.device), ov = trk && trk.over;
     return function (id) {
-      var v = pr[id];
+      var v = ov && ov[id] !== undefined ? ov[id] : pr[id];
       if (v === undefined || v === null || (typeof v === 'number' && !isFinite(v))) v = d[id];
       return v;
     };
@@ -182,7 +223,6 @@ window.IG = window.IG || {};
   Voice.prototype.kill = function (when) {
     for (var i = 0; i < this.srcs.length; i++) { try { this.srcs[i].stop(when); } catch (e) { /* schon gestoppt */ } }
   };
-  // Sauberer Release (gehaltene Noten, Stimmenklau)
   Voice.prototype.release = function (when, rel) {
     if (this.done) return;
     when = Math.max(when, this.ctx.currentTime);
@@ -205,29 +245,35 @@ window.IG = window.IG || {};
     this.g.active.delete(this);
   };
 
-  // ---------- Graph-Bausteine ----------
-  function G(ctx, v) { var n = ctx.createGain(); n.gain.value = v; return n; }
+  // ---------- Graph-Bausteine (dauerhafte Knoten werden je Kanal registriert, damit Entfernen alles aufräumt) ----------
+  var REG = null;
+  function reg(n) { if (REG) REG.nodes.push(n); return n; }
+  function withReg(r, fn) { var old = REG; REG = r; try { return fn(); } finally { REG = old; } }
+  function G(ctx, v) { var n = ctx.createGain(); n.gain.value = v; return reg(n); }
   function BQ(ctx, type, f, q, gain) {
     var b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f;
     if (q != null) b.Q.value = q;
     if (gain != null) b.gain.value = gain;
-    return b;
+    return reg(b);
   }
-  function WS(g, key, os) { var w = g.ctx.createWaveShaper(); w.curve = getCurve(g, key); w.oversample = os || 'none'; return w; }
+  function WS(g, key, os) { var w = g.ctx.createWaveShaper(); w.curve = getCurve(g, key); w.oversample = os || 'none'; return reg(w); }
   function PAN(ctx, p) {
-    if (ctx.createStereoPanner) { var s = ctx.createStereoPanner(); s.pan.value = p; return s; }
+    if (ctx.createStereoPanner) { var s = ctx.createStereoPanner(); s.pan.value = p; return reg(s); }
     return G(ctx, 1);
   }
-  function LFO(g, type, f, depth, target) {      // dauerhafter Modulator
+  function DL(ctx, max, t) { var d = ctx.createDelay(max); d.delayTime.value = t; return reg(d); }
+  function MER(ctx) { return reg(ctx.createChannelMerger(2)); }
+  function LFO(g, type, f, depth, target) {
     var o = g.ctx.createOscillator(); o.type = type; o.frequency.value = f;
     var lg = G(g.ctx, depth); o.connect(lg); lg.connect(target); o.start(0);
+    if (REG) { REG.nodes.push(o); REG.oscs.push(o); }
     lg.osc = o;
     return lg;
   }
   function COMP(ctx, th, ratio, att, rel, knee) {
     var c = ctx.createDynamicsCompressor();
     c.threshold.value = th; c.ratio.value = ratio; c.attack.value = att; c.release.value = rel; c.knee.value = knee;
-    return c;
+    return reg(c);
   }
 
   function makeIR(ctx, secs, o) {
@@ -257,54 +303,95 @@ window.IG = window.IG || {};
     var c = g.ctx, inp = G(c, 1), out = G(c, 1), dry = G(c, 1 - wet * 0.35);
     chain(inp, dry, out);
     [[0.017, 0.31, -0.8], [0.023, 0.43, 0.8]].forEach(function (x) {
-      var d = c.createDelay(0.1); d.delayTime.value = x[0];
+      var d = DL(c, 0.1, x[0]);
       LFO(g, 'sine', x[1], depth, d.delayTime);
       chain(inp, d, G(c, wet * 0.6), PAN(c, x[2]), out);
     });
     return { inp: inp, out: out };
   }
 
-  // Spurkanal: Stimmen -> bus(level) -> Rack -> Fader -> (Inserts) -> Duck -> Summe; Sends pre-Rack (Hall) bzw. post-Fader
-  function makeTrack(g, id, key) {
-    var c = g.ctx;
-    var tr = { id: id, key: key || id, level: 0.7, buses: {}, routes: [], voices: [], held: {}, pm: null,
-      vol: G(c, 0), sendVol: G(c, 0), delVol: G(c, 0), flVol: G(c, 0), crushVol: G(c, 0), gateVol: G(c, 0),
-      cIn: G(c, 1), cTap: G(c, 0), duck: G(c, 1), rackIn: G(c, 1) };
-    var rOut = G(c, 1); chain(tr.rackIn, rOut, tr.vol);
-    tr.rack = { sig: '', mods: [], ps: [], out: rOut, start: rOut };
-    var post = tr.vol;
-    if (id === 'pad') { var ch = makeChorus(g, 0.0022, 0.6); post.connect(ch.inp); post = ch.out; }
-    if (id === 'bass') {
-      var bIn = G(c, 1), bOut = G(c, 1); post.connect(bIn);
-      bIn.connect(bOut);
-      tr.bgWet = G(c, 0.2);
-      chain(bIn, G(c, 3), WS(g, '4'), BQ(c, 'highpass', 160, 0.7), BQ(c, 'lowpass', 2800, 0.7), tr.bgWet, bOut);
-      post = bOut;
-    }
-    if (id === 'vox') {
-      var rIn = G(c, 1), rO = G(c, 1); post.connect(rIn);
-      tr.rDry = G(c, 1); chain(rIn, tr.rDry, rO);
-      var ring = G(c, 0); tr.ringOsc = LFO(g, 'sine', 147, 1, ring.gain).osc;
-      tr.rWet = G(c, 0); chain(rIn, ring, tr.rWet, rO);
-      post = rO;
-    }
-    post.connect(tr.duck);
-    tr.duck.connect(id === 'drums' ? g.drumIn : g.gDry);
-    tr.sendVol.connect(id === 'drums' ? g.gRoom : g.gHall);
-    chain(tr.vol, tr.delVol, g.gDelay);
-    chain(tr.vol, tr.flVol, g.gFlange);
-    chain(tr.cTap, tr.cIn, tr.crushVol, g.gCrush);
-    tr.gateVol.connect(g.gGate);
+  // Spurkanal: Stimmen -> bus(level) -> Rack -> Fader -> Mute -> (Rollen-Inserts) -> Duck -> Pan -> Ausgang (Master/Gruppe)
+  // Geräte-Sends (Hall pro Stimme) pre-Rack; Delay/Flanger post-Mute; Mixer-Sends hall/echo post-Pan.
+  function makeTrack(g, track, key, preview) {
+    var c = g.ctx, role = roleOf(track);
+    var tr = { id: track.id, key: key || String(track.id), role: role, kind: kindOf(track), drumKind: kindOf(track) === 'drums',
+      preview: !!preview, track: track, level: 0.7, buses: {}, routes: [], voices: [], held: {}, pm: null,
+      reg: { nodes: [], oscs: [] }, dest: null, pLanes: [], fxOver: null };
+    withReg(tr.reg, function () {
+      tr.vol = G(c, 0); tr.mg = G(c, 0); tr.sendVol = G(c, 0); tr.delVol = G(c, 0); tr.flVol = G(c, 0);
+      tr.crushVol = G(c, 0); tr.gateVol = G(c, 0); tr.cIn = G(c, 1); tr.cTap = G(c, 0); tr.duck = G(c, 1);
+      tr.rackIn = G(c, 1); tr.pan = PAN(c, 0); tr.outNode = G(c, 1); tr.hallS = G(c, 0); tr.echoS = G(c, 0);
+      var rOut = G(c, 1); chain(tr.rackIn, rOut, tr.vol);
+      tr.rack = { sig: '', mods: [], ps: [], out: rOut, start: rOut };
+      tr.vol.connect(tr.mg);
+      var post = tr.mg;
+      if (role === 'pad') { var ch = makeChorus(g, 0.0022, 0.6); post.connect(ch.inp); post = ch.out; }
+      if (role === 'bass') {
+        var bIn = G(c, 1), bOut = G(c, 1); post.connect(bIn);
+        bIn.connect(bOut);
+        tr.bgWet = G(c, 0.2);
+        chain(bIn, G(c, 3), WS(g, '4'), BQ(c, 'highpass', 160, 0.7), BQ(c, 'lowpass', 2800, 0.7), tr.bgWet, bOut);
+        post = bOut;
+      }
+      if (role === 'vox') {
+        var rIn = G(c, 1), rO = G(c, 1); post.connect(rIn);
+        tr.rDry = G(c, 1); chain(rIn, tr.rDry, rO);
+        var ring = G(c, 0); tr.ringOsc = LFO(g, 'sine', 147, 1, ring.gain).osc;
+        tr.rWet = G(c, 0); chain(rIn, ring, tr.rWet, rO);
+        post = rO;
+      }
+      if (tr.drumKind) {                 // Drum-Bus je Drum-Spur: parallel komprimiert/übersteuert + Raum
+        var dIn = G(c, 1), dOutN = G(c, 1); post.connect(dIn); dIn.connect(dOutN);
+        tr.drumPar = G(c, 0.3);
+        chain(dIn, COMP(c, -32, 8, 0.002, 0.12, 6), WS(g, '4'), BQ(c, 'highpass', 60, 0.7), tr.drumPar, dOutN);
+        tr.droomG = G(c, 0.16); chain(dIn, tr.droomG, g.gRoom);
+        post = dOutN;
+      }
+      chain(post, tr.duck, tr.pan, tr.outNode);
+      chain(tr.pan, tr.hallS, g.gHall); chain(tr.pan, tr.echoS, g.gDelay);
+      tr.sendVol.connect(tr.drumKind ? g.gRoom : g.gHall);
+      chain(tr.mg, tr.delVol, g.gDelay);
+      chain(tr.mg, tr.flVol, g.gFlange);
+      chain(tr.cTap, tr.cIn, tr.crushVol, g.gCrush);
+      tr.gateVol.connect(g.gGate);
+    });
     tr.bus = function (level) {
       var k = Math.round(clamp(level, 0, 1) * 100), b = tr.buses[k];
       if (!b) {
-        b = c.createGain(); b.connect(tr.rackIn); b.connect(tr.cTap);
-        if (k > 0) { var s = c.createGain(); s.gain.value = k / 100; b.connect(s); s.connect(tr.sendVol); }
+        withReg(tr.reg, function () {
+          b = G(c, 1); b.connect(tr.rackIn); b.connect(tr.cTap);
+          if (k > 0) { var s = G(c, k / 100); b.connect(s); s.connect(tr.sendVol); }
+        });
         tr.buses[k] = b;
       }
       return b;
     };
     return tr;
+  }
+  function makeGroup(g, grp) {
+    var c = g.ctx, ch = { id: grp.id, key: 'g:' + grp.id, isGroup: true, group: grp, reg: { nodes: [], oscs: [] }, routes: [], voices: [], held: {}, dest: null, fxOver: null };
+    withReg(ch.reg, function () {
+      ch.inp = G(c, 1); ch.rackIn = ch.inp; ch.vol = G(c, 1); ch.mg = G(c, 1); ch.pan = PAN(c, 0); ch.outNode = G(c, 1);
+      var rOut = G(c, 1); chain(ch.rackIn, rOut, ch.vol);
+      ch.rack = { sig: '', mods: [], ps: [], out: rOut, start: rOut };
+      chain(ch.vol, ch.mg, ch.pan, ch.outNode);
+    });
+    return ch;
+  }
+  // Ausgang umhängen (kurz ausblenden -> umstecken -> einblenden)
+  function setDest(g, ch, dest, imm) {
+    if (ch.dest === dest) return;
+    var old = ch.dest;
+    ch.dest = dest;
+    if (!old || imm) { if (old) { try { ch.outNode.disconnect(old); } catch (e) { /* */ } } ch.outNode.connect(dest); return; }
+    var p = ch.outNode.gain, now = g.ctx.currentTime;
+    p.cancelScheduledValues(now); p.setTargetAtTime(0, now, 0.008);
+    setTimeout(function () {
+      if (ch.dead) return;
+      try { ch.outNode.disconnect(old); } catch (e) { /* */ }
+      if (ch.dest) ch.outNode.connect(ch.dest);
+      var n2 = g.ctx.currentTime; p.cancelScheduledValues(n2); p.setTargetAtTime(1, n2, 0.008);
+    }, 40);
   }
   // dauerhafte Geräte-Ausgänge (Amp, ROM-Kette, PM) mit Hall-Send-Pegel verbinden
   function routeDev(tr, node, level) {
@@ -322,8 +409,9 @@ window.IG = window.IG || {};
   }
 
   function buildGraph(ctx) {
-    var g = { ctx: ctx, active: new Set(), curves: {}, lastLead: {}, cache: {}, tracks: {}, ptracks: {}, virt: {}, bufs: {}, bufN: 0,
-      rand: Math.random, hum: 0.5, pump: 0.3, panScale: 1, grit: 0.5, bedOn: false, bpm: 120, nid: 0, pmReady: false, expr: {} };
+    var g = { ctx: ctx, active: new Set(), curves: {}, lastLead: {}, cache: {}, tracks: {}, groups: {}, order: [], gorder: [], ptracks: {},
+      bufs: {}, bufN: 0, rand: Math.random, hum: 0.5, pump: 0.3, panScale: 1, grit: 0.5, bedOn: false, bpm: 120, nid: 0,
+      pmReady: false, expr: {}, metro: false, duckList: [] };
     var sr = ctx.sampleRate, nb = ctx.createBuffer(1, Math.floor(sr * 2), sr), nd = nb.getChannelData(0);
     for (var i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
     g.noiseBuf = nb;
@@ -333,14 +421,6 @@ window.IG = window.IG || {};
     g.gates = [g.gDry, g.gHall, g.gRoom, g.gDelay, g.gFlange, g.gCrush, g.gGate];
     g.sum = G(ctx, 1);
     g.gDry.connect(g.sum);
-
-    // Drum-Bus
-    g.drumIn = G(ctx, 1);
-    var dOut = G(ctx, 1); g.drumIn.connect(dOut);
-    g.drumPar = G(ctx, 0.3);
-    chain(g.drumIn, COMP(ctx, -32, 8, 0.002, 0.12, 6), WS(g, '4'), BQ(ctx, 'highpass', 60, 0.7), g.drumPar, dOut);
-    g.drumRoomG = G(ctx, 0.16); chain(g.drumIn, g.drumRoomG, g.gRoom);
-    dOut.connect(g.gDry);
 
     // Hall / Raum
     g.hallIn = G(ctx, 1); g.gHall.connect(g.hallIn);
@@ -362,8 +442,8 @@ window.IG = window.IG || {};
 
     // Ping-Pong-Delay (Feedback-Verzerrung mit Steigungsausgleich -> Schleifenverstärkung < 1)
     var dIn = G(ctx, 1); dIn.channelCount = 1; dIn.channelCountMode = 'explicit'; dIn.channelInterpretation = 'speakers';
-    g.dL = ctx.createDelay(2); g.dR = ctx.createDelay(2); g.dL.delayTime.value = 0.36; g.dR.delayTime.value = 0.36;
-    var dMerge = ctx.createChannelMerger(2);
+    g.dL = DL(ctx, 2, 0.36); g.dR = DL(ctx, 2, 0.36);
+    var dMerge = MER(ctx);
     g.dFb = G(ctx, 0.35); g.dDirtPre = G(ctx, 1); g.dDirtPost = G(ctx, 0.33); g.dRet = G(ctx, 0);
     chain(g.gDelay, dIn, BQ(ctx, 'highpass', 280, 0.7), g.dL);
     g.dL.connect(dMerge, 0, 0); g.dL.connect(g.dR); g.dR.connect(dMerge, 0, 1);
@@ -372,7 +452,7 @@ window.IG = window.IG || {};
     chain(g.dRet, G(ctx, 0.25), g.hallIn);
 
     // Flanger-Send (Feedback 0,62 < 1)
-    var fl = ctx.createDelay(0.05); fl.delayTime.value = 0.0045;
+    var fl = DL(ctx, 0.05, 0.0045);
     LFO(g, 'sine', 0.13, 0.0015, fl.delayTime);
     var flFb = G(ctx, 0.62); g.flRet = G(ctx, 0);
     chain(g.gFlange, fl, g.flRet, g.sum);
@@ -384,14 +464,14 @@ window.IG = window.IG || {};
     chain(g.gCrush, G(ctx, 1.8), WS(g, 'stair'), crAM, BQ(ctx, 'highpass', 250, 0.7), g.crRet, g.sum);
 
     // Master
-    g.masterIn = G(ctx, 0.35);
-    chain(g.sum, BQ(ctx, 'highpass', 24, 0.6), g.masterIn);
+    g.mVol = G(ctx, 1); g.masterIn = G(ctx, 0.35);
+    chain(g.sum, BQ(ctx, 'highpass', 24, 0.6), g.mVol, g.masterIn);
     var driveSum = G(ctx, 1);
     g.clean = G(ctx, 1); g.drivePre = G(ctx, 1); g.driveWet = G(ctx, 0);
     chain(g.masterIn, g.clean, driveSum);
     chain(g.masterIn, g.drivePre, WS(g, '3.5'), BQ(ctx, 'lowpass', 9000, 0.7), g.driveWet, driveSum);
     var glue = COMP(ctx, -18, 3.5, 0.01, 0.2, 6);
-    var wow = ctx.createDelay(0.05); wow.delayTime.value = 0.005;
+    var wow = DL(ctx, 0.05, 0.005);
     g.wowG = LFO(g, 'sine', 0.55, 0, wow.delayTime);
     g.flutG = LFO(g, 'sine', 6.5, 0, wow.delayTime);
     g.tapePre = G(ctx, 0.6); g.tapePost = G(ctx, 1 / 0.6);
@@ -406,47 +486,46 @@ window.IG = window.IG || {};
       var o = ctx.createOscillator(); o.frequency.value = h[0]; chain(o, G(ctx, h[1]), g.bedHum); o.start(0);
     });
     g.bedHum.connect(widthIn);
-    var split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+    var split = ctx.createChannelSplitter(2), merge = MER(ctx);
     g.wLL = G(ctx, 1); g.wRR = G(ctx, 1); g.wLR = G(ctx, 0); g.wRL = G(ctx, 0);
     widthIn.connect(split);
     split.connect(g.wLL, 0); split.connect(g.wLR, 0); split.connect(g.wRR, 1); split.connect(g.wRL, 1);
     g.wLL.connect(merge, 0, 0); g.wRL.connect(merge, 0, 0); g.wRR.connect(merge, 0, 1); g.wLR.connect(merge, 0, 1);
     var limiter = COMP(ctx, -6, 20, 0.001, 0.08, 0);
     g.out = G(ctx, 0.88);
+    g.safe = WS(g, 'safe');
     g.analyser = ctx.createAnalyser(); g.analyser.fftSize = 2048; g.analyser.smoothingTimeConstant = 0.8;
-    chain(merge, limiter, g.out, WS(g, 'safe'), g.analyser, ctx.destination);
-
-    TRACK_IDS.forEach(function (id) { g.tracks[id] = makeTrack(g, id); });
+    chain(merge, limiter, g.out, g.safe, g.analyser, ctx.destination);
     return g;
   }
 
-  function setP(g, key, param, v, immediate) {
+  // AudioParam knackfrei setzen; at = Zeitpunkt (Lookahead/Offline), Wiederholungen werden übersprungen
+  function setP(g, key, param, v, immediate, at) {
     if (g.cache[key] === v || typeof v !== 'number' || !isFinite(v)) return;
     g.cache[key] = v;
-    var now = g.ctx.currentTime;
-    param.cancelScheduledValues(now);
-    if (immediate) { param.setValueAtTime(v, now); param.value = v; }
-    else param.setTargetAtTime(v, now, 0.02);
-  }
-
-  function trackLevel(song, id, anySolo) {
-    var t = findTrack(song, id);
-    if (!t) return anySolo ? 0 : 0.7;
-    var audible = anySolo ? !!t.solo : !t.mute;
-    return audible ? clamp(num(t.volume, 0.7), 0, 1) : 0;
+    var t = at == null ? g.ctx.currentTime : Math.max(at, g.ctx.currentTime);
+    param.cancelScheduledValues(t);
+    if (immediate) { param.setValueAtTime(v, t); if (at == null) param.value = v; }
+    else param.setTargetAtTime(v, t, 0.02);
   }
 
   // Spur mit Gerät (resolve, falls nötig)
-  function devTrack(g, song, id) {
-    var t = findTrack(song, id);
-    if (!t) t = g.virt[id] || (g.virt[id] = { id: id, instrument: (INSTRUMENTS[id] || INSTRUMENTS.lead)[0] });
+  var RESOLVED = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function devTrack(track) {
     var D = IG.Devices;
     if (D && typeof D.resolve === 'function') {
-      var ok = t.device && t.params && D.TYPES && D.TYPES[t.device] && D.TYPES[t.device].tracks.indexOf(id) >= 0;
-      if (!ok) { try { D.resolve(t); } catch (e) { /* Rückfall unten */ } }
+      var done = RESOLVED && track.params && typeof track.params === 'object' && RESOLVED.get(track.params) === track.device;
+      if (!done) {
+        var al = typeof D.allowed === 'function' ? D.allowed(track) : null;
+        var ok = track.device && track.params && D.TYPES && D.TYPES[track.device] && (!al || al.indexOf(track.device) >= 0);
+        // auch bei gültigem Gerät einmal auflösen: füllt fehlende Parameter aus Preset/Defaults (z.B. nach IG.Song.addTrack)
+        try { D.resolve(track); } catch (e) { /* Rückfall unten */ }
+        if (RESOLVED && track.params && typeof track.params === 'object') RESOLVED.set(track.params, track.device);
+        void ok;
+      }
     }
-    if (!t.device) t.device = id === 'drums' ? 'drum' : (id === 'vox' ? 'vox' : 'synth');
-    return t;
+    if (!track.device) track.device = kindOf(track) === 'drums' ? 'drum' : (roleOf(track) === 'vox' ? 'vox' : 'synth');
+    return track;
   }
 
   // ---------- Geräte-Ketten (dauerhaft) ----------
@@ -454,71 +533,74 @@ window.IG = window.IG || {};
   function guitarBus(g, tr) {
     if (tr.gb) return tr.gb.inp;
     var c = g.ctx, b = {};
-    b.inp = G(c, 1); b.tight = BQ(c, 'highpass', 120, 0.8); b.boost = BQ(c, 'peaking', 850, 0.9, 7);
-    b.pre1 = G(c, 7); b.pre2 = G(c, 3.5); b.distG = G(c, 1); b.cleanG = G(c, 0); b.sum = G(c, 1);
-    chain(b.inp, b.tight, b.boost);
-    chain(b.boost, b.pre1, WS(g, 'gtr', '4x'), BQ(c, 'highpass', 90, 0.7), b.pre2, WS(g, '3', '4x'), b.distG, b.sum);
-    chain(b.boost, b.cleanG, b.sum);
-    b.bass = BQ(c, 'peaking', 110, 1, 2); b.mid = BQ(c, 'peaking', 480, 1.2, -4); b.pres = BQ(c, 'peaking', 2700, 1.3, 5);
-    b.treb = BQ(c, 'highshelf', 4000, null, 0); b.lp1 = BQ(c, 'lowpass', 4200, 0.9); b.lp2 = BQ(c, 'lowpass', 6000, 0.6);
-    b.cpk = BQ(c, 'peaking', 1000, 1, 0); b.out = G(c, 0.12);
-    chain(b.sum, b.bass, b.mid, b.pres, b.treb, b.lp1, b.lp2, b.cpk, b.out);
-    // Doubling L/R
-    b.merge = c.createChannelMerger(2); b.out.connect(b.merge, 0, 0);
-    b.dly = c.createDelay(0.05); b.dly.delayTime.value = 0.013;
-    b.lfoG = LFO(g, 'sine', 0.27, 0.0012, b.dly.delayTime);
-    b.dDir = G(c, 0); b.dDel = G(c, 1);
-    chain(b.out, b.dly, BQ(c, 'peaking', 1500, 1, 2.5), b.dDel); b.out.connect(b.dDir);
-    b.dDel.connect(b.merge, 0, 1); b.dDir.connect(b.merge, 0, 1);
+    withReg(tr.reg, function () {
+      b.inp = G(c, 1); b.tight = BQ(c, 'highpass', 120, 0.8); b.boost = BQ(c, 'peaking', 850, 0.9, 7);
+      b.pre1 = G(c, 7); b.pre2 = G(c, 3.5); b.distG = G(c, 1); b.cleanG = G(c, 0); b.sum = G(c, 1);
+      chain(b.inp, b.tight, b.boost);
+      chain(b.boost, b.pre1, WS(g, 'gtr', '4x'), BQ(c, 'highpass', 90, 0.7), b.pre2, WS(g, '3', '4x'), b.distG, b.sum);
+      chain(b.boost, b.cleanG, b.sum);
+      b.bass = BQ(c, 'peaking', 110, 1, 2); b.mid = BQ(c, 'peaking', 480, 1.2, -4); b.pres = BQ(c, 'peaking', 2700, 1.3, 5);
+      b.treb = BQ(c, 'highshelf', 4000, null, 0); b.lp1 = BQ(c, 'lowpass', 4200, 0.9); b.lp2 = BQ(c, 'lowpass', 6000, 0.6);
+      b.cpk = BQ(c, 'peaking', 1000, 1, 0); b.out = G(c, 0.12);
+      chain(b.sum, b.bass, b.mid, b.pres, b.treb, b.lp1, b.lp2, b.cpk, b.out);
+      b.merge = MER(c); b.out.connect(b.merge, 0, 0);
+      b.dly = DL(c, 0.05, 0.013);
+      b.lfoG = LFO(g, 'sine', 0.27, 0.0012, b.dly.delayTime);
+      b.dDir = G(c, 0); b.dDel = G(c, 1);
+      chain(b.out, b.dly, BQ(c, 'peaking', 1500, 1, 2.5), b.dDel); b.out.connect(b.dDir);
+      b.dDel.connect(b.merge, 0, 1); b.dDir.connect(b.merge, 0, 1);
+    });
     tr.gb = b;
     return b.inp;
   }
-  function updGuitarBus(g, tr, P, imm) {
+  function updGuitarBus(g, tr, P, imm, at) {
     var b = tr.gb, k = 'gb' + tr.key + '.';
     var gn = N(P, 'amp.gain', 0.8), cm = Math.max(0, 1 - gn * 4);
-    setP(g, k + 'p1', b.pre1.gain, 1 + 8 * Math.pow(gn, 1.5), imm); setP(g, k + 'p2', b.pre2.gain, 1 + 3.2 * gn, imm);
-    setP(g, k + 'dg', b.distG.gain, 1 - cm, imm); setP(g, k + 'cg', b.cleanG.gain, cm * 2.5, imm);
-    setP(g, k + 'ti', b.tight.frequency, N(P, 'amp.tight', 120), imm); setP(g, k + 'bo', b.boost.gain, N(P, 'amp.boost', 7), imm);
-    setP(g, k + 'ba', b.bass.gain, N(P, 'amp.bass', 2), imm); setP(g, k + 'mi', b.mid.gain, N(P, 'amp.mid', -4), imm);
-    setP(g, k + 'pr', b.pres.gain, N(P, 'amp.presence', 5), imm); setP(g, k + 'tr', b.treb.gain, N(P, 'amp.treble', 0), imm);
+    setP(g, k + 'p1', b.pre1.gain, 1 + 8 * Math.pow(gn, 1.5), imm, at); setP(g, k + 'p2', b.pre2.gain, 1 + 3.2 * gn, imm, at);
+    setP(g, k + 'dg', b.distG.gain, 1 - cm, imm, at); setP(g, k + 'cg', b.cleanG.gain, cm * 2.5, imm, at);
+    setP(g, k + 'ti', b.tight.frequency, N(P, 'amp.tight', 120), imm, at); setP(g, k + 'bo', b.boost.gain, N(P, 'amp.boost', 7), imm, at);
+    setP(g, k + 'ba', b.bass.gain, N(P, 'amp.bass', 2), imm, at); setP(g, k + 'mi', b.mid.gain, N(P, 'amp.mid', -4), imm, at);
+    setP(g, k + 'pr', b.pres.gain, N(P, 'amp.presence', 5), imm, at); setP(g, k + 'tr', b.treb.gain, N(P, 'amp.treble', 0), imm, at);
     var cab = CAB[Sv(P, 'cab.type', '4x12')] || CAB['4x12'], cb = Math.pow(2, N(P, 'cab.bright', 0));
-    setP(g, k + 'l1', b.lp1.frequency, clampF(cab[0] * cb), imm); setP(g, k + 'q1', b.lp1.Q, cab[1], imm);
-    setP(g, k + 'l2', b.lp2.frequency, clampF(cab[2] * cb), imm);
-    setP(g, k + 'cf', b.cpk.frequency, cab[3], imm); setP(g, k + 'cpg', b.cpk.gain, cab[4], imm);
-    setP(g, k + 'out', b.out.gain, N(P, 'amp.level', 0.5) * 0.24, imm);
+    setP(g, k + 'l1', b.lp1.frequency, clampF(cab[0] * cb), imm, at); setP(g, k + 'q1', b.lp1.Q, cab[1], imm, at);
+    setP(g, k + 'l2', b.lp2.frequency, clampF(cab[2] * cb), imm, at);
+    setP(g, k + 'cf', b.cpk.frequency, cab[3], imm, at); setP(g, k + 'cpg', b.cpk.gain, cab[4], imm, at);
+    setP(g, k + 'out', b.out.gain, N(P, 'amp.level', 0.5) * 0.24, imm, at);
     var dbl = N(P, 'dbl.amount', 1);
-    setP(g, k + 'dd', b.dDir.gain, 1 - dbl, imm); setP(g, k + 'dl', b.dDel.gain, dbl, imm);
-    setP(g, k + 'dt', b.dly.delayTime, N(P, 'dbl.time', 13) / 1000, imm);
-    setP(g, k + 'dm', b.lfoG.gain, N(P, 'dbl.mod', 0.5) * 0.0024, imm);
+    setP(g, k + 'dd', b.dDir.gain, 1 - dbl, imm, at); setP(g, k + 'dl', b.dDel.gain, dbl, imm, at);
+    setP(g, k + 'dt', b.dly.delayTime, N(P, 'dbl.time', 13) / 1000, imm, at);
+    setP(g, k + 'dm', b.lfoG.gain, N(P, 'dbl.mod', 0.5) * 0.0024, imm, at);
   }
   function romChain(g, tr) {
     if (tr.rc) return tr.rc.inp;
     var c = g.ctx, r = {};
-    r.inp = G(c, 1); r.dry = G(c, 1); r.pre = G(c, 1); r.ws = WS(g, 'bits16'); r.am = G(c, 1); r.wet = G(c, 0);
-    r.sq = LFO(g, 'square', 11025, 0, r.am.gain);
-    r.flt = BQ(c, 'lowpass', 20000, 0.7); r.lo = BQ(c, 'lowshelf', 200, null, 0); r.hi = BQ(c, 'highshelf', 5000, null, 0); r.out = G(c, 1);
-    chain(r.inp, r.dry, r.flt); chain(r.inp, r.pre, r.ws, r.am, r.wet, r.flt); chain(r.flt, r.lo, r.hi, r.out);
+    withReg(tr.reg, function () {
+      r.inp = G(c, 1); r.dry = G(c, 1); r.pre = G(c, 1); r.ws = WS(g, 'bits16'); r.am = G(c, 1); r.wet = G(c, 0);
+      r.sq = LFO(g, 'square', 11025, 0, r.am.gain);
+      r.flt = BQ(c, 'lowpass', 20000, 0.7); r.lo = BQ(c, 'lowshelf', 200, null, 0); r.hi = BQ(c, 'highshelf', 5000, null, 0); r.out = G(c, 1);
+      chain(r.inp, r.dry, r.flt); chain(r.inp, r.pre, r.ws, r.am, r.wet, r.flt); chain(r.flt, r.lo, r.hi, r.out);
+    });
     r.bits = 16;
     tr.rc = r;
     return r.inp;
   }
-  function updRom(g, tr, P, imm) {
+  function updRom(g, tr, P, imm, at) {
     var r = tr.rc, k = 'rc' + tr.key + '.';
     var bits = Math.round(N(P, 'lofi.bits', 16));
     if (bits !== r.bits) { r.bits = bits; r.ws.curve = getCurve(g, 'bits' + bits); }
     var rate = N(P, 'lofi.rate', 44100), off = rate >= 40000, mixv = N(P, 'lofi.mix', 0), drv = N(P, 'lofi.drive', 0);
-    setP(g, k + 'sf', r.sq.osc.frequency, Math.min(rate, 22000), imm);
-    setP(g, k + 'am', r.am.gain, off ? 1 : 0.5, imm); setP(g, k + 'sq', r.sq.gain, off ? 0 : 0.5, imm);
-    setP(g, k + 'pre', r.pre.gain, 1 + drv * 3, imm);
-    setP(g, k + 'wet', r.wet.gain, mixv * (off ? 1 : 1.6) / (1 + drv * 1.5), imm); setP(g, k + 'dry', r.dry.gain, 1 - mixv, imm);
+    setP(g, k + 'sf', r.sq.osc.frequency, Math.min(rate, 22000), imm, at);
+    setP(g, k + 'am', r.am.gain, off ? 1 : 0.5, imm, at); setP(g, k + 'sq', r.sq.gain, off ? 0 : 0.5, imm, at);
+    setP(g, k + 'pre', r.pre.gain, 1 + drv * 3, imm, at);
+    setP(g, k + 'wet', r.wet.gain, mixv * (off ? 1 : 1.6) / (1 + drv * 1.5), imm, at); setP(g, k + 'dry', r.dry.gain, 1 - mixv, imm, at);
     var ty = { lp: 'lowpass', bp: 'bandpass', hp: 'highpass' }[Sv(P, 'flt.type', 'lp')] || 'lowpass';
     if (r.flt.type !== ty) r.flt.type = ty;
-    setP(g, k + 'fc', r.flt.frequency, clampF(N(P, 'flt.cutoff', 20000)), imm);
-    setP(g, k + 'fq', r.flt.Q, 0.7 + Math.pow(N(P, 'flt.reso', 0), 2) * 18, imm);
-    setP(g, k + 'lo', r.lo.gain, N(P, 'eq.low', 0), imm); setP(g, k + 'hi', r.hi.gain, N(P, 'eq.high', 0), imm);
+    setP(g, k + 'fc', r.flt.frequency, clampF(N(P, 'flt.cutoff', 20000)), imm, at);
+    setP(g, k + 'fq', r.flt.Q, 0.7 + Math.pow(N(P, 'flt.reso', 0), 2) * 18, imm, at);
+    setP(g, k + 'lo', r.lo.gain, N(P, 'eq.low', 0), imm, at); setP(g, k + 'hi', r.hi.gain, N(P, 'eq.high', 0), imm, at);
   }
 
-  // Physikalisches Modell (IG.PM, Stufe 3)
+  // Physikalisches Modell (IG.PM)
   function pmOK(g) { return !!(g.pmReady && IG.PM && typeof IG.PM.create === 'function'); }
   function dropPM(g, tr) {
     if (!tr.pm) return;
@@ -527,153 +609,308 @@ window.IG = window.IG || {};
     try { tr.pm.dispose(); } catch (e) { /* */ }
     tr.pm = null; tr.pmModel = null; tr.pmSig = null;
   }
+  function paramSig(o) {
+    if (!o) return '';
+    var s = '';
+    for (var k in o) s += k + '=' + o[k] + ';';
+    return s;
+  }
   function syncPM(g, tr, trk, model, level) {
     if (!model || !pmOK(g)) { dropPM(g, tr); return; }
     var params = model === 'kit' && trk.device === 'drum' ? null : trk.params;
+    if (params && trk.over) { var mp = {}, k; for (k in params) mp[k] = params[k]; for (k in trk.over) mp[k] = trk.over[k]; params = mp; }
     if (!tr.pm) {
       if (tr.pmFail === model) return;
       try {
         tr.pm = IG.PM.create(g.ctx, { model: model, params: params || (IG.PM.defaults ? IG.PM.defaults(model) : {}) });
         if (!tr.pm || !tr.pm.node) throw new Error('PM');
-        tr.pmModel = model; tr.pmSig = JSON.stringify(params);
+        tr.pmModel = model; tr.pmSig = paramSig(params);
         if (g.expr[tr.id] && tr.pm.setExpression) tr.pm.setExpression(g.expr[tr.id], g.ctx.currentTime);
       } catch (e) { tr.pm = null; tr.pmFail = model; return; }
     }
     if (tr.pmModel !== model) { try { tr.pm.setModel(model); } catch (e) { /* */ } tr.pmModel = model; }
-    var sig = JSON.stringify(params);
+    var sig = paramSig(params);
     if (sig !== tr.pmSig && params) { try { tr.pm.setParams(params); } catch (e) { /* */ } tr.pmSig = sig; }
     routeDev(tr, tr.pm.node, level);
   }
 
-  function devChains(g, tr, trk, imm) {
+  function devChains(g, tr, trk, imm, at) {
     var P = mkP(trk), dev = trk.device;
-    if (dev === 'guitar') { guitarBus(g, tr); updGuitarBus(g, tr, P, imm); routeDev(tr, tr.gb.merge, N(P, 'send.hall', 0.12)); }
-    else if (dev === 'rompler') { romChain(g, tr); updRom(g, tr, P, imm); routeDev(tr, tr.rc.out, N(P, 'send.hall', 0.3)); }
+    if (dev === 'guitar') { guitarBus(g, tr); updGuitarBus(g, tr, P, imm, at); routeDev(tr, tr.gb.merge, N(P, 'send.hall', 0.12)); }
+    else if (dev === 'rompler') { romChain(g, tr); updRom(g, tr, P, imm, at); routeDev(tr, tr.rc.out, N(P, 'send.hall', 0.3)); }
     if (tr.ringOsc) {
       var rm = dev === 'vox' ? N(P, 'ring.mix', 0.5) : 0.5, wet = rm * 1.8 * g.grit;
-      setP(g, 'rw_' + tr.key, tr.rWet.gain, wet, imm); setP(g, 'rd_' + tr.key, tr.rDry.gain, 1 - wet * 0.55, imm);
-      setP(g, 'rf_' + tr.key, tr.ringOsc.frequency, dev === 'vox' ? N(P, 'ring.freq', 147) : 147, imm);
+      setP(g, 'rw_' + tr.key, tr.rWet.gain, wet, imm, at); setP(g, 'rd_' + tr.key, tr.rDry.gain, 1 - wet * 0.55, imm, at);
+      setP(g, 'rf_' + tr.key, tr.ringOsc.frequency, dev === 'vox' ? N(P, 'ring.freq', 147) : 147, imm, at);
+    }
+    if (tr.drumKind && dev === 'drum') {
+      var kit = Sv(P, 'kick.model', 'industrial');
+      setP(g, 'dr_' + tr.key, tr.droomG.gain, 0.16 * N(P, 'kit.room', 0.5) / 0.5, imm, at);
+      setP(g, 'dp_' + tr.key, tr.drumPar.gain, (kit === 'ambient' ? 0.12 : 0.22 + g.grit * 0.3) * N(P, 'kit.comp', 0.5) / 0.5, imm, at);
     }
     var model = dev === 'acoustic' ? Sv(P, 'model', 'piano') : (dev === 'drum' && Sv(P, 'kit.engine', 'synth') === 'pm' ? 'kit' : null);
     syncPM(g, tr, trk, model, dev === 'drum' ? 0.2 : N(P, 'send.hall', 0.3));
   }
 
-  // ---------- Effekt-Rack (Insert vor dem Fader) ----------
-  function disposeRack(tr, rk) {
-    try { tr.rackIn.disconnect(rk.start); } catch (e) { /* */ }
+  // ---------- Effekt-Rack (Insert vor dem Fader; Spuren und Gruppen) ----------
+  function disposeRack(ch, rk) {
+    try { ch.rackIn.disconnect(rk.start); } catch (e) { /* */ }
     try { rk.out.disconnect(); } catch (e) { /* */ }
     rk.mods.forEach(function (m) { if (m) { try { m.dispose(); } catch (e) { /* */ } } });
   }
-  function syncRack(g, tr, trk, imm) {
-    var FX = IG.FX, list = Array.isArray(trk.fx) ? trk.fx : [], on = [], i;
+  function syncRack(g, ch, fxList, over, imm) {
+    var FX = IG.FX, list = Array.isArray(fxList) ? fxList : [], on = [], idx = [], i;
     if (FX && FX.TYPES) {
       for (i = 0; i < list.length && on.length < 6; i++) {
         var f = list[i];
-        if (f && FX.TYPES[f.type] && f.on !== false && f.on !== 0) on.push(f);
+        if (f && FX.TYPES[f.type] && f.on !== false && f.on !== 0) { on.push(f); idx.push(i); }
       }
     }
-    var sig = on.map(function (f) { return f.type; }).join(','), env = { bpm: g.bpm }, rk = tr.rack;
+    var sig = '';
+    for (i = 0; i < on.length; i++) sig += on[i].type + ',';
+    var env = { bpm: g.bpm }, rk = ch.rack;
+    function paramsOf(j) {
+      var p = on[j].params || {}, o = over && over[idx[j]];
+      if (!o) return p;
+      var m = {}, k; for (k in p) m[k] = p[k]; for (k in o) m[k] = o[k];
+      return m;
+    }
     if (rk.sig === sig) {
       for (i = 0; i < on.length; i++) {
-        var ps = JSON.stringify(on[i].params || {}) + '|' + g.bpm;
-        if (ps !== rk.ps[i]) { if (rk.mods[i]) rk.mods[i].update(on[i].params, env, imm); rk.ps[i] = ps; }
+        var pp = paramsOf(i), ps = paramSig(pp) + '|' + g.bpm;
+        if (ps !== rk.ps[i]) { if (rk.mods[i]) rk.mods[i].update(pp, env, imm); rk.ps[i] = ps; }
       }
       return;
     }
-    var c = g.ctx, out = G(c, imm ? 1 : 0), mods = [], pss = [], prev = null, start = null;
-    on.forEach(function (f) {
-      var m = null;
-      try { m = FX.create(c, f.type, f.params, env); } catch (e) { m = null; }
-      mods.push(m); pss.push(JSON.stringify(f.params || {}) + '|' + g.bpm);
+    var c = g.ctx, out = c.createGain(), mods = [], pss = [], prev = null, start = null;
+    out.gain.value = imm ? 1 : 0;
+    on.forEach(function (f, j) {
+      var m = null, pp2 = paramsOf(j);
+      try { m = FX.create(c, f.type, pp2, env); } catch (e) { m = null; }
+      mods.push(m); pss.push(paramSig(pp2) + '|' + g.bpm);
       if (!m) return;
       if (!start) start = m.input; else prev.output.connect(m.input);
       prev = m;
     });
     if (prev) prev.output.connect(out); else start = out;
-    tr.rackIn.connect(start); out.connect(tr.vol);
+    ch.rackIn.connect(start); out.connect(ch.vol);
     var nrk = { sig: sig, mods: mods, ps: pss, out: out, start: start };
     var now = c.currentTime;
-    if (imm) disposeRack(tr, rk);
+    if (imm) disposeRack(ch, rk);
     else {
       out.gain.setTargetAtTime(1, now, 0.012);
       rk.out.gain.cancelScheduledValues(now); rk.out.gain.setTargetAtTime(0, now, 0.012);
-      setTimeout(function () { disposeRack(tr, rk); }, 160);
+      setTimeout(function () { disposeRack(ch, rk); }, 160);
     }
-    tr.rack = nrk;
+    ch.rack = nrk;
   }
 
-  function trackFx(g, tr, trk, v, imm) {
-    var P = mkP(trk), k = tr.key;
-    setP(g, 'd_' + k, tr.delVol.gain, v * N(P, 'send.delay', 0), imm);
-    setP(g, 'f_' + k, tr.flVol.gain, v * N(P, 'send.flanger', 0), imm);
-    setP(g, 'c_' + k, tr.crushVol.gain, v, imm);
-    setP(g, 'g_' + k, tr.gateVol.gain, v, imm);
-    setP(g, 't_' + k, tr.cTap.gain, N(P, 'send.crush', 0), imm);
-    if (tr.bgWet) setP(g, 'b_' + k, tr.bgWet.gain, 0.15 + g.grit * 0.4, imm);
-    devChains(g, tr, trk, imm);
-    syncRack(g, tr, trk, imm);
+  // Kanal vollständig entfernen (Stimmen, PM, Rack, dauerhafte Knoten)
+  function disposeChannel(g, ch, imm) {
+    if (ch.dead) return;
+    ch.dead = true;
+    var now = g.ctx.currentTime;
+    (ch.voices || []).forEach(function (v) { try { v.release(now, 0.03); } catch (e) { /* */ } });
+    Object.keys(ch.held || {}).forEach(function (k) { try { ch.held[k].release(now, 0.03); } catch (e) { /* */ } });
+    if (ch.pm) dropPM(g, ch);
+    try { ch.outNode.gain.cancelScheduledValues(now); ch.outNode.gain.setTargetAtTime(0, now, 0.01); } catch (e) { /* */ }
+    var fin = function () {
+      disposeRack(ch, ch.rack);
+      if (ch.an) { try { ch.pan.disconnect(ch.an); } catch (e) { /* */ } ch.an = null; }
+      ch.reg.oscs.forEach(function (o) { try { o.stop(); } catch (e) { /* */ } });
+      ch.reg.nodes.forEach(function (n) { try { n.disconnect(); } catch (e) { /* */ } });
+      ch.reg.nodes = []; ch.reg.oscs = [];
+    };
+    if (imm) fin(); else setTimeout(fin, 120);
   }
 
-  function mixGraph(g, song, immediate) {
+  // Spuren/Gruppen mit dem Song abgleichen
+  function syncStructure(g, song, imm) {
+    var tracks = Array.isArray(song.tracks) ? song.tracks : [], groups = Array.isArray(song.groups) ? song.groups : [];
+    var seen = {}, gseen = {}, i;
+    g.gorder = [];
+    for (i = 0; i < groups.length; i++) {
+      var grp = groups[i];
+      if (!grp || grp.id == null) continue;
+      var gc = g.groups[grp.id];
+      if (!gc) gc = g.groups[grp.id] = makeGroup(g, grp);
+      gc.group = grp; gseen[grp.id] = 1; g.gorder.push(gc);
+    }
+    for (var gid in g.groups) if (!gseen[gid]) { disposeChannel(g, g.groups[gid], imm); delete g.groups[gid]; }
+    g.order = []; g.duckList = [];
+    for (i = 0; i < tracks.length; i++) {
+      var t = tracks[i];
+      if (!t || t.id == null) continue;
+      var tr = g.tracks[t.id];
+      if (tr && (tr.role !== roleOf(t) || tr.kind !== kindOf(t))) {
+        disposeChannel(g, tr, imm); tr = null;
+        if (g.ptracks[t.id]) { disposeChannel(g, g.ptracks[t.id], imm); delete g.ptracks[t.id]; }
+      }
+      if (!tr) tr = g.tracks[t.id] = makeTrack(g, t);
+      tr.track = t; seen[t.id] = 1; g.order.push(tr);
+      if (DUCK[tr.role]) g.duckList.push(tr);
+      if (g.ptracks[t.id]) g.ptracks[t.id].track = t;
+    }
+    for (var tid in g.tracks) if (!seen[tid]) {
+      disposeChannel(g, g.tracks[tid], imm); delete g.tracks[tid];
+      if (g.ptracks[tid]) { disposeChannel(g, g.ptracks[tid], imm); delete g.ptracks[tid]; }
+    }
+    // Routing (Gruppen-Zyklen -> Master)
+    function destOf(outId, selfGroup) {
+      var seenG = {}, cur = outId;
+      while (cur && cur !== 'master' && g.groups[cur]) {
+        if (cur === selfGroup || seenG[cur]) return g.gDry;
+        seenG[cur] = 1;
+        var nx = g.groups[cur].group.out;
+        if (!nx || nx === 'master') return g.groups[outId].inp;
+        cur = nx;
+      }
+      return (outId && g.groups[outId] && outId !== selfGroup) ? g.groups[outId].inp : g.gDry;
+    }
+    g.gorder.forEach(function (gc) { setDest(g, gc, destOf(gc.group.out, gc.id), imm); });
+    g.order.forEach(function (tr) { setDest(g, tr, destOf(tr.track.out, null), imm); });
+    for (var pid in g.ptracks) setDest(g, g.ptracks[pid], g.gDry, true);
+  }
+
+  function audibility(song) {
+    var tracks = song.tracks || [], groups = song.groups || [], anySolo = false, gmap = {}, gsoloKid = {}, i;
+    for (i = 0; i < groups.length; i++) if (groups[i]) { gmap[groups[i].id] = groups[i]; if (groups[i].solo) anySolo = true; }
+    for (i = 0; i < tracks.length; i++) if (tracks[i] && tracks[i].solo) { anySolo = true; if (tracks[i].out) gsoloKid[tracks[i].out] = 1; }
+    return {
+      track: function (t) {
+        if (t.mute) return false;
+        if (!anySolo || t.solo) return true;
+        var gp = gmap[t.out];
+        return !!(gp && gp.solo && !gp.mute);
+      },
+      group: function (gp) { return !gp.mute && (!anySolo || !!gp.solo || !!gsoloKid[gp.id]); }
+    };
+  }
+
+  // Lanes einer Spur/Gruppe: Per-Note-Parameter, Geräte-/FX-Overrides
+  function laneOverrides(ch, owner, dev, step) {
+    ch.pLanes = [];
+    var over = null, fxOver = null, a = owner && owner.automation;
+    if (!Array.isArray(a)) return { over: null, fx: null };
+    for (var i = 0; i < a.length; i++) {
+      var l = a[i];
+      if (!l || typeof l.target !== 'string' || !Array.isArray(l.points) || !l.points.length) continue;
+      if (l.target.indexOf('param:') === 0 && dev) {
+        var pid = l.target.slice(6), p = devSchema(dev, pid);
+        if (!p) continue;
+        ch.pLanes.push({ id: pid, lane: l, p: p });
+        var v = laneValL(l, step);
+        if (v !== undefined) { over = over || {}; over[pid] = denorm(p, v); }
+      } else if (l.target.indexOf('fx:') === 0) {
+        var parts = l.target.split(':'), fi = Number(parts[1]), fid = parts.slice(2).join(':');
+        var fe = owner.fx && owner.fx[fi], fp = fe && fxSchema(fe.type, fid), fv = laneValL(l, step);
+        if (fp && fv !== undefined) { fxOver = fxOver || {}; (fxOver[fi] = fxOver[fi] || {})[fid] = denorm(fp, fv); }
+      }
+    }
+    return { over: over, fx: fxOver };
+  }
+  function laneValL(l, step) {
+    if (step == null || !IG.Song) return undefined;
+    var v = IG.Song.autoValue(l, step);
+    return (typeof v === 'number' && isFinite(v)) ? clamp(v, 0, 1) : undefined;
+  }
+
+  // Mixer, Master, Automation; step = Songposition für Automation (null = statisch), at = Zeitpunkt, full = Struktur/Geräte/Racks
+  function mixGraph(g, song, imm, at, step, full) {
     if (!song) return;
-    var ts = Array.isArray(song.tracks) ? song.tracks : [];
-    var anySolo = ts.some(function (t) { return t && t.solo; });
-    var dtrk = devTrack(g, song, 'drums'), DP = mkP(dtrk), kit = Sv(DP, 'kick.model', 'industrial'), style = song.style;
+    if (full) syncStructure(g, song, imm);
+    var m = song.master || {}, aud = audibility(song);
+    function mv(k) { var v = laneVal(m, k, step); if (v !== undefined) return k === 'volume' ? v * 2 : v; return clamp(num(m[k], MASTER_DEF[k]), 0, k === 'volume' ? 2 : 1); }
+    var style = song.style, kit = 'industrial', i;
+    for (i = 0; i < g.order.length; i++) if (g.order[i].drumKind) { kit = Sv(mkP(g.order[i].track), 'kick.model', 'industrial'); break; }
     var styleGrit = (style === 'ambient' || kit === 'ambient') ? 0.3 : ((style === 'funk' || kit === 'break') ? 0.65 : 1);
-    var drive = mval(song, 'drive', 0.3), rev = mval(song, 'reverb', 0.25), del = mval(song, 'delay', 0.3);
-    var tape = mval(song, 'tape', 0.4), width = mval(song, 'width', 0.5);
-    g.hum = mval(song, 'humanize', 0.5); g.pump = mval(song, 'pump', 0.3);
-    g.grit = mval(song, 'grit', 0.5) * styleGrit;
-    g.panScale = 0.5 + width;
-    g.bpm = clamp(num(song.bpm, 120), 20, 400);
-    TRACK_IDS.forEach(function (id) {
-      var v = trackLevel(song, id, anySolo), tr = g.tracks[id], trk = devTrack(g, song, id);
-      setP(g, 'v_' + id, tr.vol.gain, v, immediate);
-      setP(g, 's_' + id, tr.sendVol.gain, v, immediate);
-      trackFx(g, tr, trk, v, immediate);
-      if (g.ptracks[id]) trackFx(g, g.ptracks[id], trk, g.ptracks[id].level, immediate);
-    });
+    var drive = mv('drive'), rev = mv('reverb'), del = mv('delay'), tape = mv('tape'), width = mv('width');
+    g.hum = mv('humanize'); g.pump = mv('pump'); g.grit = mv('grit') * styleGrit; g.panScale = 0.5 + width;
+    g.bpm = IG.Song && step != null ? num(IG.Song.bpmAt(song, step), 120) : (IG.Song ? num(IG.Song.bpmAt(song, 0), 120) : 120);
+    for (i = 0; i < g.order.length; i++) chanMix(g, g.order[i], g.order[i].track, aud.track(g.order[i].track), imm, at, step, full, false);
+    for (var pid in g.ptracks) if (full) chanMix(g, g.ptracks[pid], g.ptracks[pid].track, true, imm, at, null, true, true);
+    for (i = 0; i < g.gorder.length; i++) {
+      var gc = g.gorder[i], gp = gc.group, k = gc.key;
+      var gv = laneVal(gp, 'volume', step), gpn = laneVal(gp, 'pan', step);
+      setP(g, 'v_' + k, gc.vol.gain, gv !== undefined ? gv * 2 : clamp(num(gp.volume, 0.8), 0, 2), imm, at);
+      setP(g, 'm_' + k, gc.mg.gain, aud.group(gp) ? 1 : 0, imm, at);
+      if (gc.pan.pan) setP(g, 'p_' + k, gc.pan.pan, gpn !== undefined ? gpn * 2 - 1 : clamp(num(gp.pan, 0), -1, 1), imm, at);
+      if (full) { var lo = laneOverrides(gc, gp, null, step); syncRack(g, gc, gp.fx, lo.fx, imm); }
+    }
+    setP(g, 'mvol', g.mVol.gain, mv('volume'), imm, at);
     var gr = g.grit;
-    setP(g, 'trim', g.masterIn.gain, 0.35 * (STYLE_TRIM[style] || 1), immediate);
-    setP(g, 'clean', g.clean.gain, 1 - 0.8 * drive, immediate);
-    setP(g, 'pre', g.drivePre.gain, 1 + drive * 10, immediate);
-    setP(g, 'wet', g.driveWet.gain, drive * 0.75, immediate);
-    setP(g, 'hall', g.hallRet.gain, rev, immediate);
-    setP(g, 'room', g.roomRet.gain, 0.25 + rev * 0.5, immediate);
-    setP(g, 'droom', g.drumRoomG.gain, 0.16 * N(DP, 'kit.room', 0.5) / 0.5, immediate);
-    setP(g, 'r2h', g.roomToHall.gain, N(DP, 'kit.hall', 0.12), immediate);
-    setP(g, 'dpar', g.drumPar.gain, (kit === 'ambient' ? 0.12 : 0.22 + gr * 0.3) * N(DP, 'kit.comp', 0.5) / 0.5, immediate);
-    setP(g, 'gret', g.gateRet.gain, 0.9 * N(DP, 'kit.gated', 0.5) / 0.5, immediate);
-    var T = clamp((style === 'ambient' ? 1 : 0.75) * 60 / g.bpm, 0.05, 1.5);
-    setP(g, 'dTL', g.dL.delayTime, T, immediate); setP(g, 'dTR', g.dR.delayTime, T, immediate);
-    setP(g, 'dfb', g.dFb.gain, 0.28 + del * 0.27, immediate);
-    setP(g, 'dret', g.dRet.gain, del * 0.85, immediate);
+    setP(g, 'trim', g.masterIn.gain, 0.35 * (STYLE_TRIM[style] || 1), imm, at);
+    setP(g, 'clean', g.clean.gain, 1 - 0.8 * drive, imm, at);
+    setP(g, 'pre', g.drivePre.gain, 1 + drive * 10, imm, at);
+    setP(g, 'wet', g.driveWet.gain, drive * 0.75, imm, at);
+    setP(g, 'hall', g.hallRet.gain, rev, imm, at);
+    setP(g, 'room', g.roomRet.gain, 0.25 + rev * 0.5, imm, at);
+    var dtrk = null;
+    for (i = 0; i < g.order.length; i++) if (g.order[i].drumKind) { dtrk = g.order[i].track; break; }
+    var DP = mkP(dtrk || { device: 'drum' });
+    setP(g, 'r2h', g.roomToHall.gain, N(DP, 'kit.hall', 0.12), imm, at);
+    setP(g, 'gret', g.gateRet.gain, 0.9 * N(DP, 'kit.gated', 0.5) / 0.5, imm, at);
+    var T = clamp((style === 'ambient' ? 1 : 0.75) * 60 / clamp(g.bpm, 20, 400), 0.05, 1.5);
+    setP(g, 'dTL', g.dL.delayTime, T, imm, at); setP(g, 'dTR', g.dR.delayTime, T, imm, at);
+    setP(g, 'dfb', g.dFb.gain, 0.28 + del * 0.27, imm, at);
+    setP(g, 'dret', g.dRet.gain, del * 0.85, imm, at);
     var dp = 1 + gr * 4;
     // Kurve '3': Kleinsignal-Steigung 3/tanh(3) ≈ 3.015 ausgleichen -> Schleifenverstärkung = dFb < 1
-    setP(g, 'ddp', g.dDirtPre.gain, dp, immediate); setP(g, 'ddq', g.dDirtPost.gain, 1 / (dp * 3.015), immediate);
-    setP(g, 'fl', g.flRet.gain, gr * 0.55, immediate);
-    setP(g, 'cr', g.crRet.gain, gr * 0.6, immediate);
-    setP(g, 'wow', g.wowG.gain, tape * 0.00035, immediate);
-    setP(g, 'flut', g.flutG.gain, tape * 0.00004, immediate);
+    setP(g, 'ddp', g.dDirtPre.gain, dp, imm, at); setP(g, 'ddq', g.dDirtPost.gain, 1 / (dp * 3.015), imm, at);
+    setP(g, 'fl', g.flRet.gain, gr * 0.55, imm, at);
+    setP(g, 'cr', g.crRet.gain, gr * 0.6, imm, at);
+    setP(g, 'wow', g.wowG.gain, tape * 0.00035, imm, at);
+    setP(g, 'flut', g.flutG.gain, tape * 0.00004, imm, at);
     var tp = 0.45 + tape * 0.7;
-    setP(g, 'tpre', g.tapePre.gain, tp, immediate); setP(g, 'tpost', g.tapePost.gain, 1 / tp, immediate);
-    setP(g, 'lsh', g.lowShelf.gain, tape * 2.5, immediate);
-    setP(g, 'hsh', g.highShelf.gain, -tape * 6, immediate);
-    setP(g, 'bedn', g.bedNoise.gain, g.bedOn ? tape * 0.003 : 0, immediate);
-    setP(g, 'bedh', g.bedHum.gain, g.bedOn ? tape * 0.0012 : 0, immediate);
+    setP(g, 'tpre', g.tapePre.gain, tp, imm, at); setP(g, 'tpost', g.tapePost.gain, 1 / tp, imm, at);
+    setP(g, 'lsh', g.lowShelf.gain, tape * 2.5, imm, at);
+    setP(g, 'hsh', g.highShelf.gain, -tape * 6, imm, at);
+    setP(g, 'bedn', g.bedNoise.gain, g.bedOn ? tape * 0.003 : 0, imm, at);
+    setP(g, 'bedh', g.bedHum.gain, g.bedOn ? tape * 0.0012 : 0, imm, at);
     var w = 0.4 + width * 1.2, a = (1 + w) / 2, b = (1 - w) / 2;
-    setP(g, 'wa1', g.wLL.gain, a, immediate); setP(g, 'wa2', g.wRR.gain, a, immediate);
-    setP(g, 'wb1', g.wLR.gain, b, immediate); setP(g, 'wb2', g.wRL.gain, b, immediate);
+    setP(g, 'wa1', g.wLL.gain, a, imm, at); setP(g, 'wa2', g.wRR.gain, a, imm, at);
+    setP(g, 'wb1', g.wLR.gain, b, imm, at); setP(g, 'wb2', g.wRL.gain, b, imm, at);
+  }
+  function chanMix(g, tr, track, audible, imm, at, step, full, isPreview) {
+    if (!track) return;
+    var trk = devTrack(track), k = tr.key;
+    var vol = isPreview ? tr.level : laneVal(track, 'volume', step);
+    if (vol === undefined) vol = clamp(num(track.volume, 0.8), 0, 2); else if (!isPreview) vol *= 2;
+    var pan = isPreview ? 0 : laneVal(track, 'pan', step);
+    pan = pan !== undefined ? pan * 2 - 1 : clamp(num(track.pan, 0), -1, 1);
+    var sends = track.sends || {}, sh = laneVal(track, 'send.hall', step), se = laneVal(track, 'send.echo', step);
+    if (sh === undefined) sh = clamp(num(sends.hall, 0), 0, 1);
+    if (se === undefined) se = clamp(num(sends.echo, 0), 0, 1);
+    var on = audible ? 1 : 0, v = vol * on;
+    var lo = full ? (tr.lastLo = laneOverrides(tr, track, trk.device, step)) : tr.lastLo;
+    var tw = lo && lo.over ? { device: trk.device, params: trk.params, over: lo.over, id: track.id } : trk;
+    var P = mkP(tw);
+    setP(g, 'v_' + k, tr.vol.gain, vol, imm, at);
+    setP(g, 'm_' + k, tr.mg.gain, on, imm, at);
+    setP(g, 's_' + k, tr.sendVol.gain, v, imm, at);
+    setP(g, 'c_' + k, tr.crushVol.gain, v, imm, at);
+    setP(g, 'g_' + k, tr.gateVol.gain, v, imm, at);
+    setP(g, 'd_' + k, tr.delVol.gain, N(P, 'send.delay', 0), imm, at);
+    setP(g, 'f_' + k, tr.flVol.gain, N(P, 'send.flanger', 0), imm, at);
+    setP(g, 't_' + k, tr.cTap.gain, N(P, 'send.crush', 0), imm, at);
+    setP(g, 'hs_' + k, tr.hallS.gain, isPreview ? 0 : sh, imm, at);
+    setP(g, 'es_' + k, tr.echoS.gain, isPreview ? 0 : se, imm, at);
+    if (tr.pan.pan) setP(g, 'p_' + k, tr.pan.pan, pan, imm, at);
+    if (tr.bgWet) setP(g, 'b_' + k, tr.bgWet.gain, 0.15 + g.grit * 0.4, imm, at);
+    if (full) {
+      devChains(g, tr, tw, imm, at);
+      syncRack(g, tr, track.fx, lo ? lo.fx : null, imm);
+    }
   }
 
   function pumpAt(g, t, vel, sd) {
     var p = g.pump;
     if (!(p > 0.001)) return;
-    [['bass', 0.55], ['riff', 0.4], ['pad', 0.65]].forEach(function (x) {
-      var d = g.tracks[x[0]].duck.gain, dep = clamp(p * x[1] * (0.5 + 0.5 * vel), 0, 0.8);
+    for (var i = 0; i < g.duckList.length; i++) {
+      var tr = g.duckList[i], d = tr.duck.gain, dep = clamp(p * DUCK[tr.role] * (0.5 + 0.5 * vel), 0, 0.8);
       d.setTargetAtTime(1 - dep, t, 0.004);
       d.setTargetAtTime(1, t + 0.035, Math.min(0.11, sd * 0.7));
-    });
+    }
   }
   function gateHit(g, t, hold) {
     var p = g.gateVCA.gain;
@@ -1469,6 +1706,7 @@ window.IG = window.IG || {};
     return v;
   }
 
+
   // ---------- Dispatch ----------
   var DEV_FN = { synth: synthVoice, guitar: guitarVoice, rompler: romVoice, acoustic: acVoice };
   function limitVoices(g, tr, v) {
@@ -1478,9 +1716,9 @@ window.IG = window.IG || {};
     while (tr.voices.length > MAX_VOICES) tr.voices.shift().release(g.ctx.currentTime, 0.03);
   }
   // Melodische Note (oder Vox-Phrase); liefert Voice bzw. PM-Handle
-  function playEvent(g, tr, trk, id, note, vel, t, dur, len, held, art) {
+  function playEvent(g, tr, trk, role, note, vel, t, dur, len, held, art) {
     if (art === 'accent') vel = Math.min(1, vel * 1.2);
-    if (id === 'vox' || trk.device === 'vox') { var rv = vRobot(g, tr, trk, note, vel, t, dur); limitVoices(g, tr, rv); return rv; }
+    if (trk.device === 'vox' || (role === 'vox' && !DEV_FN[trk.device])) { var rv = vRobot(g, tr, trk, note, vel, t, dur); limitVoices(g, tr, rv); return rv; }
     if (trk.device === 'acoustic' && tr.pm) {
       var key = 'n' + (++g.nid), pm = tr.pm, midi = num(note, 60);
       try {
@@ -1494,81 +1732,203 @@ window.IG = window.IG || {};
     limitVoices(g, tr, v);
     return v;
   }
+  function noteOver(tr, trk, step) {
+    if (!tr.pLanes || !tr.pLanes.length) return trk;
+    var over = null;
+    for (var i = 0; i < tr.pLanes.length; i++) {
+      var pl = tr.pLanes[i], v = laneValL(pl.lane, step);
+      if (v !== undefined) { over = over || {}; over[pl.id] = denorm(pl.p, v); }
+    }
+    return over ? { device: trk.device, params: trk.params, over: over, id: trk.id } : trk;
+  }
+  function click(g, t, accent) {
+    if (!g.metroOut) return;
+    var v = new Voice(g, t, 0); t = v.t;
+    var o = v.osc('sine', accent ? 1760 : 1320), a = v.gain(0);
+    chain(o, a, g.metroOut);
+    v.play(envPerc(a.gain, t, accent ? 0.5 : 0.3, 0.03, 0.001));
+  }
 
-  // ---------- Gemeinsames Scheduling (Live + Offline) ----------
-  function scheduleStep(g, song, pid, step, t, sd, active) {
-    var pat = song && song.patterns && song.patterns[pid];
-    if (!pat) return;
-    var r = g.rand, h = g.hum, now = g.ctx.currentTime + 0.002;
-    var accent = (step % 4 === 0) ? 1 : (step % 2 === 0 ? 0.92 : 0.84);
+  // ---------- Noten einer Spur im Fenster [s0,s1) ausgeben (Live + Offline identisch) ----------
+  function emitTrack(g, song, tr, evs, timeOf, durOf, sdAt, s0, s1) {
+    var track = tr.track, trk = devTrack(track), h = g.hum, r = g.rand, now = g.ctx.currentTime + 0.002;
+    var swing = clamp(num(song.swing, 0), 0, 0.5), i, e;
     function jit(ms) { return (r() + r() - 1) * ms * 0.001 * h; }
-    function hv(vel, w) { return clamp(vel * (1 - (1 - accent) * w * h) * (1 + (r() - 0.5) * 0.18 * h), 0.02, 1); }
-    for (var ti = 0; ti < TRACK_IDS.length; ti++) {
-      var id = TRACK_IDS[ti];
-      if (active && active.indexOf(id) < 0) continue;
-      if (g.cache['v_' + id] === 0) continue;
-      var data = pat[id];
-      if (!data) continue;
-      var tr = g.tracks[id], trk = devTrack(g, song, id);
-      if (id === 'drums') {
-        for (var ri = 0; ri < DRUM_ROWS.length; ri++) {
-          var rn = DRUM_ROWS[ri], row = data[rn];
-          if (!row) continue;
-          var vel = clamp(num(row[step], 0), 0, 1);
-          if (!(vel > 0)) continue;
-          var rh = ROW_H[rn];
-          if (rn === 'snare') {
-            var b = 0, f = 0;
-            while (step - b - 1 >= 0 && num(row[step - b - 1], 0) > 0) b++;
-            while (step + f + 1 < row.length && num(row[step + f + 1], 0) > 0) f++;
-            var run = b + f + 1;
-            if (run >= 3) {
-              var pos = b / (run - 1), fac = ((step - b) % 8 !== 0) ? 0.6 + 0.4 * pos : 1 - 0.35 * pos;
-              vel *= 1 - (1 - fac) * (0.4 + 0.6 * h);
-            }
+    function acc(t) { var ti = Math.round(t); return (ti % 4 === 0) ? 1 : (ti % 2 === 0 ? 0.92 : 0.84); }
+    function hv(vel, w, t) { return clamp(vel * (1 - (1 - acc(t)) * w * h) * (1 + (r() - 0.5) * 0.18 * h), 0.02, 1); }
+    function swingOff(t) { return (swing > 0 && t === Math.floor(t) && Math.abs(t % 2) === 1) ? swing * sdAt(t) : 0; }
+    if (tr.drumKind) {
+      var sn = null;
+      for (i = 0; i < evs.length; i++) {
+        e = evs[i];
+        if (e && e.t === Math.floor(e.t) && ((Math.round(num(e.note, 0)) % 6) + 6) % 6 === 1 && num(e.vel, 0.8) > 0) { sn = sn || {}; sn[e.t] = 1; }
+      }
+      for (i = 0; i < evs.length; i++) {
+        e = evs[i];
+        if (!e || e.t < s0 || e.t >= s1) continue;
+        var ri = ((Math.round(num(e.note, 0)) % 6) + 6) % 6, rn = DRUM_ROWS[ri], vel = clamp(num(e.vel, 0.8), 0, 1);
+        if (!(vel > 0)) continue;
+        if (rn === 'snare' && sn && sn[e.t]) {
+          var b = 0, f = 0;
+          while (sn[e.t - b - 1]) b++;
+          while (sn[e.t + f + 1]) f++;
+          var run = b + f + 1;
+          if (run >= 3) {
+            var pos = b / (run - 1), fac = ((e.t - b) % 8 !== 0) ? 0.6 + 0.4 * pos : 1 - 0.35 * pos;
+            vel *= 1 - (1 - fac) * (0.4 + 0.6 * h);
           }
-          if (vel < 0.45) vel *= 1 - 0.3 * h;
-          vel = hv(vel, rh.acc);
-          var dt = Math.max(now, t + jit(rh.j));
-          try {
-            if (tr.pm && tr.pmModel === 'kit') tr.pm.noteOn(dt, 'd' + (++g.nid), ri, vel, undefined, 0.6);
-            else playDrum(g, tr, trk, rn, vel, dt, step);
-            if (rn === 'kick') pumpAt(g, dt, vel, sd);
-          } catch (e) { /* Note überspringen */ }
         }
-      } else if (Array.isArray(data)) {
-        var evs = [];
-        for (var k = 0; k < data.length; k++) {
-          var e = data[k];
-          if (e && Math.round(num(e.step, -1)) === step) evs.push(e);
-        }
-        if (!evs.length) continue;
-        var th = TRK_H[id] || TRK_H.lead;
-        if (evs.length > 1) {
-          evs.sort(function (x, y) { return num(x.note, 0) - num(y.note, 0); });
-          if (step % 2 === 1) evs.reverse();
-        }
+        if (vel < 0.45) vel *= 1 - 0.3 * h;
+        vel = hv(vel, ROW_H[rn].acc, e.t);
+        var dt = Math.max(now, timeOf(e.t) + swingOff(e.t) + jit(ROW_H[rn].j));
+        try {
+          if (tr.pm && tr.pmModel === 'kit') tr.pm.noteOn(dt, 'd' + (++g.nid), ri, vel, e.art, 0.6);
+          else playDrum(g, tr, noteOver(tr, trk, e.t), rn, vel, dt, Math.round(e.t));
+          if (ri === 0 && (tr.role === 'drums' || tr.role === 'perc')) pumpAt(g, dt, vel, sdAt(e.t));
+        } catch (err) { /* Note überspringen */ }
+      }
+      return;
+    }
+    var th = TRK_H[tr.role] || TRK_H.lead, n = evs.length;
+    i = 0;
+    while (i < n) {
+      var j = i + 1;
+      while (j < n && evs[j] && evs[i] && evs[j].t === evs[i].t) j++;
+      var grp = evs, from = i, to = j;
+      if (j - i > 1) {
+        grp = evs.slice(i, j).sort(function (x, y) { return num(x.note, 0) - num(y.note, 0); });
+        if (Math.abs(Math.round(evs[i].t) % 2) === 1) grp.reverse();
+        from = 0; to = grp.length;
+      }
+      for (var q = from; q < to; q++) {
+        e = grp[q];
+        if (!e || e.t < s0 || e.t >= s1) continue;
+        var lenS = Math.max(0.25, num(e.len, tr.role === 'vox' ? 4 : 1));
+        var base = timeOf(e.t) + swingOff(e.t);
+        var nt = Math.max(now, base + (th.late + (q - from) * th.strum) * 0.001 * h + jit(th.j));
+        try {
+          playEvent(g, tr, noteOver(tr, trk, e.t), tr.role, e.note, hv(clamp(num(e.vel, 0.8), 0, 1), th.acc, e.t), nt,
+            durOf(e.t, lenS), lenS, false, typeof e.art === 'string' ? e.art : undefined);
+        } catch (err) { /* Note überspringen */ }
+      }
+      i = j;
+    }
+  }
+  function metroClicks(g, s0, s1, timeOf) {
+    if (!g.metro) return;
+    for (var b = Math.ceil(s0 / 4) * 4; b < s1; b += 4) click(g, timeOf(b), b % 16 === 0);
+  }
+  function schedSong(g, song, S, s0, s1, sec0) {
+    var Sg = IG.Song, base = S.curTime;
+    var timeOf = function (t) { return base + (Sg.stepToSec(song, t) - sec0); };
+    var durOf = function (t, len) { return Math.max(0.01, Sg.stepToSec(song, t + len) - Sg.stepToSec(song, t)); };
+    var sdAt = function (t) { return 15 / Math.max(20, num(Sg.bpmAt(song, t), 120)); };
+    for (var i = 0; i < g.order.length; i++) {
+      var tr = g.order[i];
+      if (g.cache['m_' + tr.key] === 0) continue;               // stumm -> CPU sparen
+      var evs;
+      try { evs = Sg.eventsBetween(song, tr.track, tr.drumKind ? s0 - 4 : s0, tr.drumKind ? s1 + 4 : s1); } catch (e) { evs = null; }
+      if (evs && evs.length) emitTrack(g, song, tr, evs, timeOf, durOf, sdAt, s0, s1);
+    }
+    metroClicks(g, s0, s1, timeOf);
+  }
+  function schedSession(g, song, S, s0, s1, spb) {
+    var Sg = IG.Song, base = S.curTime;
+    var timeOf = function (t) { return base + (t - s0) * spb; };
+    var durOf = function (t, len) { return Math.max(0.01, len * spb); };
+    var sdAt = function () { return spb; };
+    for (var id in S.slots) {
+      var tr = g.tracks[id], sl = S.slots[id];
+      if (!tr || g.cache['m_' + tr.key] === 0 || !sl) continue;
+      var pool = song.pool && song.pool[sl.pool], len = pool ? num(pool.len, 0) : 0;
+      if (!(len > 0)) continue;
+      var r0 = Math.max(0, s0 - sl.start), r1 = s1 - sl.start;
+      if (r1 <= 0) continue;
+      for (var k = Math.floor(r0 / len); k * len < r1; k++) {
+        var a = Math.max(r0, k * len) - k * len, b = Math.min(r1, (k + 1) * len) - k * len;
+        if (b <= a) continue;
+        var evs;
+        try { evs = Sg.poolEventsBetween(song, sl.pool, a, b); } catch (e) { evs = null; }
+        if (!evs || !evs.length) continue;
+        var off = sl.start + k * len, sh = new Array(evs.length);
         for (var q = 0; q < evs.length; q++) {
-          var ev = evs[q], len = Math.max(0.25, num(ev.len, id === 'vox' ? 4 : 1));
-          var nt = Math.max(now, t + (th.late + q * th.strum) * 0.001 * h + jit(th.j));
-          try {
-            playEvent(g, tr, trk, id, ev.note, hv(clamp(num(ev.vel, 0.8), 0, 1), th.acc), nt, len * sd, len, false,
-              typeof ev.art === 'string' ? ev.art : undefined);
-          } catch (err) { /* Note überspringen */ }
+          var e = evs[q];
+          sh[q] = { t: num(e.t, 0) + off, len: e.len, note: e.note, vel: e.vel, art: e.art };
         }
+        emitTrack(g, song, tr, sh, timeOf, durOf, sdAt, s0, s1);
       }
     }
+    metroClicks(g, s0, s1, timeOf);
+  }
+  function pushHist(S) {
+    S.hist.push({ step: S.cur, time: S.curTime, mode: S.mode, bpm: S.bpm, scene: S.scene || null });
+    if (S.hist.length > 16) S.hist.shift();
+  }
+  function slotsFromScene(song, sceneId, start) {
+    var sc = null, out = {};
+    (song.scenes || []).forEach(function (s) { if (s && s.id === sceneId) sc = s; });
+    if (sc && sc.slots) for (var tid in sc.slots) if (sc.slots[tid]) out[tid] = { pool: sc.slots[tid], start: start };
+    return out;
+  }
+  function applyPending(song, S, p) {
+    if (p.scene) { S.slots = slotsFromScene(song, p.scene, p.at); S.scene = p.scene; }
+    if (p.track) { if (p.pool) S.slots[p.track] = { pool: p.pool, start: p.at }; else delete S.slots[p.track]; }
+  }
+  function enterSession(song, S, p) {
+    S.bpm = Math.max(20, num(IG.Song.bpmAt(song, p.at), 120));
+    S.mode = 'scene'; S.cur = 0; S.slots = {}; S.scene = null;
+    var q = { scene: p.scene, track: p.track, pool: p.pool, at: 0 };
+    applyPending(song, S, q);
+    S.pending = [];
+    pushHist(S);
+  }
+
+  // Schedulerfenster bis tEnd (Kontextzeit) abarbeiten; dieselbe Funktion für Live und Offline
+  function processWindow(g, song, S, tEnd, full) {
+    var Sg = IG.Song, guard = 0;
+    while (!S.ended && S.curTime < tEnd - 1e-6 && guard++ < 12) {
+      if (S.mode === 'song') {
+        var sec0 = Sg.stepToSec(song, S.cur), endStep = Sg.secToStep(song, sec0 + (tEnd - S.curTime));
+        var len = Sg.lengthSteps(song), loop = S.loop, limit = len, looping = false, sw = null, jump = null, stop = false;
+        if (loop && loop.end > loop.start && S.cur < loop.end) { limit = Math.min(len, loop.end); looping = true; }
+        var pend = S.pending.length ? S.pending[0] : null;
+        if (pend && pend.at <= Math.min(endStep, limit)) { endStep = Math.max(S.cur, pend.at); sw = pend; }
+        else if (endStep >= limit) { endStep = limit; if (looping) jump = loop.start; else stop = true; }
+        var tE = S.curTime + (Sg.stepToSec(song, endStep) - sec0);
+        var moved = endStep > S.cur;
+        if (moved) schedSong(g, song, S, S.cur, endStep, sec0);
+        mixGraph(g, song, false, tE, endStep, full); full = false;
+        S.cur = endStep; S.curTime = Math.max(S.curTime, tE);
+        if (sw) { S.pending.shift(); enterSession(song, S, sw); }
+        else if (jump !== null) { S.cur = jump; pushHist(S); }
+        else if (stop) S.ended = true;
+        else if (!moved) break;
+      } else {
+        var spb = 15 / S.bpm, end2 = S.cur + (tEnd - S.curTime) / spb, pd = S.pending.length ? S.pending[0] : null, sw2 = null;
+        if (pd && pd.at <= end2) { end2 = Math.max(S.cur, pd.at); sw2 = pd; }
+        if (end2 > S.cur) schedSession(g, song, S, S.cur, end2, spb);
+        var tE2 = S.curTime + (end2 - S.cur) * spb;
+        mixGraph(g, song, false, tE2, null, full); full = false;
+        S.cur = end2; S.curTime = tE2;
+        if (sw2) { S.pending.shift(); applyPending(song, S, sw2); pushHist(S); }
+      }
+    }
+  }
+  function normLoop(l) {
+    return (l && isFinite(l.start) && isFinite(l.end) && l.end > l.start) ? { start: Math.max(0, +l.start), end: +l.end } : null;
   }
 
   // ---------- Live-Engine ----------
   function create(ctx) {
     if (!ctx) { var AC = window.AudioContext || window.webkitAudioContext; ctx = new AC(); }
     var g = buildGraph(ctx);
-    var eng = { ctx: ctx, analyser: g.analyser, isPlaying: false, onStep: null, onEnd: null, song: null };
-    var st = null, timer = null, gen = 0, timeouts = new Set(), readyP = null;
+    g.metroOut = ctx.createGain(); g.metroOut.gain.value = 0.35; g.metroOut.connect(ctx.destination);
+    var eng = { ctx: ctx, analyser: g.analyser, isPlaying: false, onEnd: null, onPos: null, metronome: false, song: null, loop: null };
+    var S = null, timer = null, posTimer = null, gen = 0, timeouts = new Set(), readyP = null, pos = 0, levTimer = null, mMeter = {};
 
     function clearTimers() {
       if (timer) { clearInterval(timer); timer = null; }
+      if (posTimer) { clearInterval(posTimer); posTimer = null; }
       timeouts.forEach(function (id) { clearTimeout(id); });
       timeouts.clear();
     }
@@ -1576,53 +1936,33 @@ window.IG = window.IG || {};
       var id = setTimeout(function () { timeouts.delete(id); fn(); }, Math.max(0, delayMs));
       timeouts.add(id);
     }
-    function notify(info, t) {
-      var my = gen;
-      later(function () { if (gen === my && eng.onStep) { try { eng.onStep(info); } catch (e) { console.error(e); } } },
-        (t - ctx.currentTime) * 1000);
-    }
+    function curStep() { return S && S.mode === 'song' ? eng.getPosition().t : pos; }
     function finish(t) {
       if (timer) { clearInterval(timer); timer = null; }
-      var my = gen, hist = st ? st.hist : [];
-      st = { ended: true, hist: hist, mode: 'song' };
+      var my = gen;
       later(function () {
         if (gen !== my) return;
-        eng.isPlaying = false; st = null;
-        g.bedOn = false; mixGraph(g, eng.song, false);
+        if (S && S.mode === 'song' && eng.song) pos = IG.Song.lengthSteps(eng.song);
+        eng.isPlaying = false; S = null;
+        if (posTimer) { clearInterval(posTimer); posTimer = null; }
+        g.bedOn = false; mixGraph(g, eng.song, false, null, pos, false);
         if (eng.onEnd) { try { eng.onEnd(); } catch (e) { console.error(e); } }
       }, (t - ctx.currentTime) * 1000);
     }
-
     function tick() {
       var song = eng.song;
-      if (!st || st.ended || !song) return;
-      mixGraph(g, song, false);
+      if (!S || S.ended || !song) return;
       var now = ctx.currentTime;
-      if (st.next < now - 0.25) st.next = now + 0.02;
-      var guard = 0;
-      while (st && !st.ended && st.next < now + LOOKAHEAD && guard++ < 64) {
-        var steps = stepCount(song), sd = stepDur(song), pid, active = null, sec = st.section;
-        if (st.step >= steps) { st.step = 0; if (st.mode === 'song') { st.section++; sec = st.section; } }
-        if (st.mode === 'song') {
-          var arr = Array.isArray(song.arrangement) ? song.arrangement : [];
-          if (sec >= arr.length) { finish(st.next); return; }
-          var a = arr[sec] || {};
-          pid = a.pattern;
-          active = Array.isArray(a.active) ? a.active : null;
-        } else pid = st.pattern;
-        var t = st.next + ((st.step % 2 === 1) ? clamp(num(song.swing, 0), 0, 0.5) * sd : 0);
-        scheduleStep(g, song, pid, st.step, t, sd, active);
-        notify({ mode: st.mode, section: sec, pattern: pid, step: st.step }, t);
-        st.hist.push({ t: st.next, sd: sd, mode: st.mode, section: sec, pattern: pid, step: st.step });
-        if (st.hist.length > 24) st.hist.shift();
-        st.step++; st.next += sd;
-        if (st.step >= steps) { st.step = 0; if (st.mode === 'song') st.section++; }
-      }
+      if (S.curTime < now - 0.25) { S.curTime = now + 0.02; pushHist(S); }
+      S.tick++;
+      g.metro = !!eng.metronome;
+      try { processWindow(g, song, S, now + LOOKAHEAD, S.tick % SLOW_EVERY === 1); } catch (e) { console.error(e); }
+      if (S.ended) finish(S.curTime);
     }
-
-    function allTracks() {
-      var out = [];
-      TRACK_IDS.forEach(function (id) { out.push(g.tracks[id]); if (g.ptracks[id]) out.push(g.ptracks[id]); });
+    function emitPos() { if (eng.onPos) { try { eng.onPos(eng.getPosition()); } catch (e) { console.error(e); } } }
+    function channels() {
+      var out = g.order.slice();
+      for (var id in g.ptracks) out.push(g.ptracks[id]);
       return out;
     }
     function killVoices() {
@@ -1633,15 +1973,26 @@ window.IG = window.IG || {};
         p.setTargetAtTime(0, now, 0.01); p.setValueAtTime(1, now + 0.1);
       });
       g.active.forEach(function (v) { v.kill(now + 0.07); });
-      allTracks().forEach(function (tr) {
+      channels().forEach(function (tr) {
         tr.held = {}; tr.voices = [];
         if (tr.pm) { try { tr.pm.allOff(now); } catch (e) { /* */ } }
+        try { tr.duck.gain.cancelScheduledValues(now); tr.duck.gain.setTargetAtTime(1, now, 0.02); } catch (e) { /* */ }
       });
       g.lastLead = {};
     }
+    function startTimers() {
+      timer = setInterval(tick, TICK_MS);
+      posTimer = setInterval(emitPos, POS_MS);
+      tick();
+    }
 
-    eng.setSong = function (song) { eng.song = song; mixGraph(g, song, false); };
-    eng.applyMix = function () { mixGraph(g, eng.song, false); };
+    eng.setSong = function (song) {
+      var s = toV2(song);
+      eng.song = s;
+      if (s) { try { mixGraph(g, s, false, null, curStep(), true); } catch (e) { console.error(e); } }
+      return s;
+    };
+    eng.applyMix = function () { if (eng.song) mixGraph(g, eng.song, false, null, curStep(), true); };
 
     eng.ready = function () {
       if (readyP) return readyP;
@@ -1650,7 +2001,7 @@ window.IG = window.IG || {};
           if (IG.PM && typeof IG.PM.supported === 'function' && IG.PM.supported(ctx) && typeof IG.PM.load === 'function') {
             Promise.resolve(IG.PM.load(ctx)).then(function () {
               g.pmReady = true;
-              try { mixGraph(g, eng.song, false); } catch (e) { /* */ }
+              try { eng.applyMix(); } catch (e) { /* */ }
               res(true);
             }, function () { g.pmReady = false; res(false); });
           } else res(false);
@@ -1663,74 +2014,187 @@ window.IG = window.IG || {};
     eng.play = function (opts) {
       opts = opts || {};
       var song = eng.song;
-      if (!song) return;
+      if (!song || !IG.Song) return;
       var was = eng.isPlaying;
       if (was) eng.stop();
       if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
-      var mode = opts.mode === 'loop' ? 'loop' : 'song';
-      var pats = song.patterns || {}, pattern = opts.pattern;
-      if (mode === 'loop' && !(pattern in pats)) pattern = Object.keys(pats)[0];
+      var mode = opts.mode === 'scene' || opts.mode === 'clip' ? opts.mode : 'song';
       gen++;
-      st = { mode: mode, section: Math.max(0, Math.floor(num(opts.section, 0))), pattern: pattern, step: 0,
-        next: ctx.currentTime + (was ? 0.13 : 0.08), hist: [] };
+      S = { mode: mode, cur: 0, curTime: ctx.currentTime + (was ? 0.13 : 0.08), loop: null, slots: {}, pending: [], hist: [], tick: 0, bpm: 120, scene: null };
+      if (mode === 'song') {
+        S.cur = Math.max(0, num(opts.from, pos));
+        if (opts.loop !== undefined) eng.loop = normLoop(opts.loop);
+        S.loop = eng.loop;
+        S.bpm = num(IG.Song.bpmAt(song, S.cur), 120);
+      } else if (mode === 'scene') {
+        var sid = opts.scene || ((song.scenes || [])[0] || {}).id;
+        S.scene = sid || null; S.slots = slotsFromScene(song, sid, 0);
+        if (opts.slots && typeof opts.slots === 'object') for (var sk in opts.slots) { if (opts.slots[sk]) S.slots[sk] = { pool: opts.slots[sk], start: 0 }; else delete S.slots[sk]; }
+        S.bpm = Math.max(20, num(IG.Song.bpmAt(song, 0), 120));
+      } else {
+        var trk = IG.Song.track ? IG.Song.track(song, opts.track) : null, at = 0;
+        if (trk && Array.isArray(trk.clips)) trk.clips.forEach(function (c) { if (c && c.pool === opts.pool && !at) at = num(c.start, 0); });
+        if (opts.track != null && opts.pool) S.slots[opts.track] = { pool: opts.pool, start: 0 };
+        S.clip = { track: opts.track, pool: opts.pool };
+        S.bpm = Math.max(20, num(IG.Song.bpmAt(song, at), 120));
+      }
+      pushHist(S);
       eng.isPlaying = true;
       g.bedOn = true;
-      mixGraph(g, song, false);
-      timer = setInterval(tick, TICK_MS);
-      tick();
+      mixGraph(g, song, false, null, mode === 'song' ? S.cur : null, true);
+      startTimers();
     };
-
     eng.stop = function () {
+      if (S && S.mode === 'song') pos = eng.getPosition().t;
       gen++;
       clearTimers();
-      st = null;
+      S = null;
       eng.isPlaying = false;
       g.bedOn = false;
       killVoices();
-      mixGraph(g, eng.song, false);
+      if (eng.song) mixGraph(g, eng.song, false, null, pos, false);
+    };
+    eng.seek = function (t) {
+      t = Math.max(0, num(t, 0));
+      pos = t;
+      if (S && eng.isPlaying && S.mode === 'song') {
+        killVoices();
+        S.cur = t; S.curTime = ctx.currentTime + 0.05; S.ended = false; S.hist = []; pushHist(S);
+        if (!timer) startTimers();
+      } else if (eng.song) mixGraph(g, eng.song, false, null, t, false);
+    };
+    eng.setLoop = function (loop) { eng.loop = normLoop(loop); if (S) S.loop = eng.loop; };
+
+    function quantAt(q) { return Math.ceil((S.cur + 1e-6) / q) * q; }
+    eng.launchScene = function (id, opts) {
+      if (!eng.song) return;
+      var q = Math.max(1, num(opts && opts.quantizeBars, 1)) * 16;
+      if (!S || !eng.isPlaying) { eng.play({ mode: 'scene', scene: id }); return; }
+      S.pending.push({ at: quantAt(q), scene: id });
+      S.pending.sort(function (a, b) { return a.at - b.at; });
+    };
+    eng.launchSlot = function (trackId, poolId, opts) {
+      if (!eng.song) return;
+      var q = Math.max(1, num(opts && opts.quantizeBars, 1)) * 16;
+      if (!S || !eng.isPlaying) {
+        var sl = {}; sl[trackId] = poolId || null;
+        eng.play({ mode: 'scene', scene: null, slots: sl });
+        return;
+      }
+      S.pending.push({ at: quantAt(q), track: trackId, pool: poolId || null });
+      S.pending.sort(function (a, b) { return a.at - b.at; });
     };
 
     eng.getPosition = function () {
-      var now = ctx.currentTime;
-      if (!st || !st.hist || !st.hist.length) return { playing: !!eng.isPlaying, mode: st ? st.mode : null, section: 0, pattern: null, step: 0, frac: 0 };
-      var cur = st.hist[0];
-      for (var i = 0; i < st.hist.length; i++) if (st.hist[i].t <= now) cur = st.hist[i];
-      return { playing: !!eng.isPlaying, mode: cur.mode, section: cur.section, pattern: cur.pattern, step: cur.step,
-        frac: clamp((now - cur.t) / cur.sd, 0, 1) };
+      var t = pos, mode = null, scene = null;
+      if (S && S.hist.length && eng.song) {
+        var now = ctx.currentTime, a = S.hist[0];
+        for (var i = 0; i < S.hist.length; i++) if (S.hist[i].time <= now) a = S.hist[i];
+        mode = a.mode; scene = a.scene;
+        var dtS = Math.max(0, now - a.time);
+        if (a.mode === 'song') t = IG.Song.secToStep(eng.song, IG.Song.stepToSec(eng.song, a.step) + dtS);
+        else t = a.step + dtS * a.bpm / 15;
+        if (S.mode === 'clip' && S.clip) {
+          var pl = eng.song.pool && eng.song.pool[S.clip.pool], L = pl ? num(pl.len, 0) : 0;
+          if (L > 0) t = t % L;
+        }
+      }
+      t = num(t, 0);
+      var o = { playing: !!eng.isPlaying, mode: mode || (S ? S.mode : null), t: t, bar: Math.floor(t / 16) + 1, beat: Math.floor((t % 16) / 4) + 1 };
+      if (scene) o.scene = scene;
+      return o;
     };
 
-    function liveCtx(trackId) {
-      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
-      var song = eng.song || {}, id = TRACK_IDS.indexOf(trackId) >= 0 ? trackId : 'lead';
-      if (!eng.isPlaying && eng.song) mixGraph(g, song, false);
-      return { song: song, id: id, tr: g.tracks[id], trk: devTrack(g, song, id) };
+    // Pegel (Analyser nur solange abgefragt)
+    function meter(ch, node) {
+      if (!ch.an) { ch.an = ctx.createAnalyser(); ch.an.fftSize = 256; ch.anBuf = new Float32Array(256); ch.anNode = node; node.connect(ch.an); }
+      var b = ch.anBuf, pk = 0, s = 0;
+      if (ch.an.getFloatTimeDomainData) ch.an.getFloatTimeDomainData(b);
+      for (var i = 0; i < b.length; i++) { var x = b[i]; if (x < 0) x = -x; if (x > pk) pk = x; s += x * x; }
+      return { peak: pk, rms: Math.sqrt(s / b.length) };
     }
-    function rowOf(x) { return DRUM_ROWS.indexOf(x) >= 0 ? x : DRUM_ROWS[clamp(Math.round(num(x, 0)), 0, 5)]; }
+    function detachMeters() {
+      var all = channels().concat(g.gorder, [mMeter]);
+      all.forEach(function (ch) { if (ch.an) { try { ch.anNode.disconnect(ch.an); } catch (e) { /* */ } ch.an = null; } });
+    }
+    eng.getLevels = function () {
+      g.levT = Date.now();
+      if (!levTimer) levTimer = setInterval(function () {
+        if (Date.now() - g.levT > 2000) { detachMeters(); clearInterval(levTimer); levTimer = null; }
+      }, 1000);
+      var res = { master: meter(mMeter, g.safe), tracks: {}, groups: {} };
+      g.order.forEach(function (tr) { res.tracks[tr.id] = meter(tr, tr.pan); });
+      g.gorder.forEach(function (gc) { res.groups[gc.id] = meter(gc, gc.pan); });
+      return res;
+    };
+
+    // Automationsbereich für die UI
+    function fromSchema(p, prefix) {
+      if (!p) return null;
+      var lab = (prefix || '') + (p.label || p.id);
+      if (p.type === 'select') return { min: 0, max: Math.max(0, (p.options || []).length - 1), curve: 'lin', unit: '', label: lab, options: p.options };
+      if (p.type === 'toggle') return { min: 0, max: 1, curve: 'lin', unit: '', label: lab };
+      return { min: num(p.min, 0), max: num(p.max, 1), curve: p.curve === 'log' ? 'log' : 'lin', unit: p.unit || '', label: lab };
+    }
+    eng.autoRange = function (owner, target) {
+      if (!owner || typeof target !== 'string') return null;
+      var isMaster = !!(eng.song && owner === eng.song.master);
+      if (isMaster && MASTER_DEF[target] !== undefined) return { min: 0, max: target === 'volume' ? 2 : 1, curve: 'lin', unit: target === 'volume' ? '' : '%', label: MASTER_LABEL[target] };
+      if (target === 'volume') return { min: 0, max: 2, curve: 'lin', unit: '', label: 'Lautstärke' };
+      if (target === 'pan') return { min: -1, max: 1, curve: 'lin', unit: '', label: 'Panorama' };
+      if (target === 'send.hall') return { min: 0, max: 1, curve: 'lin', unit: '%', label: 'Hall-Send' };
+      if (target === 'send.echo') return { min: 0, max: 1, curve: 'lin', unit: '%', label: 'Echo-Send' };
+      if (target.indexOf('param:') === 0) {
+        if (!owner.device && (owner.role || owner.kind || owner.instrument)) devTrack(owner);
+        return fromSchema(devSchema(owner.device, target.slice(6)));
+      }
+      if (target.indexOf('fx:') === 0) {
+        var parts = target.split(':'), fe = owner.fx && owner.fx[Number(parts[1])];
+        if (!fe) return null;
+        var T = IG.FX && IG.FX.TYPES && IG.FX.TYPES[fe.type];
+        return fromSchema(fxSchema(fe.type, parts.slice(2).join(':')), T ? T.label + ': ' : '');
+      }
+      return null;
+    };
+
+    // ---------- Live-Spiel ----------
+    function chanFor(trackId) {
+      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+      if (!eng.song) return null;
+      if (!g.tracks[trackId]) { try { mixGraph(g, eng.song, false, null, curStep(), true); } catch (e) { /* */ } }
+      return g.tracks[trackId] || null;
+    }
+    function rowOf(x) { return DRUM_ROWS.indexOf(x) >= 0 ? x : DRUM_ROWS[((Math.round(num(x, 0)) % 6) + 6) % 6]; }
+    function stepSec() { return eng.song && IG.Song ? 15 / Math.max(20, num(IG.Song.bpmAt(eng.song, curStep()), 120)) : 0.125; }
 
     eng.noteOn = function (trackId, note, vel) {
       try {
-        var L = liveCtx(trackId), tr = L.tr, t = ctx.currentTime + 0.003;
+        var tr = chanFor(trackId);
+        if (!tr) return;
+        var trk = devTrack(tr.track), t = ctx.currentTime + 0.003;
         vel = clamp(num(vel, 0.9), 0.01, 1);
-        if (L.id === 'drums') {
+        if (tr.drumKind) {
           var row = rowOf(note);
           if (tr.pm && tr.pmModel === 'kit') tr.pm.noteOn(t, 'd' + (++g.nid), DRUM_ROWS.indexOf(row), vel, undefined, 0.6);
-          else playDrum(g, tr, L.trk, row, vel, t, null);
+          else playDrum(g, tr, trk, row, vel, t, null);
           return;
         }
         var key = String(note);
         if (tr.held[key]) { tr.held[key].release(t); delete tr.held[key]; }
-        var sd = stepDur(L.song), isVox = L.id === 'vox';
-        var v = playEvent(g, tr, L.trk, L.id, note, vel, t, isVox ? 8 * sd : HOLD, isVox ? 8 : 64, !isVox, undefined);
+        var isVox = trk.device === 'vox';
+        var v = playEvent(g, tr, trk, tr.role, note, vel, t, isVox ? 8 * stepSec() : HOLD, isVox ? 8 : 64, !isVox, undefined);
         if (v) tr.held[key] = v;
       } catch (e) { console.error(e); }
     };
     eng.noteOff = function (trackId, note) {
       try {
-        var id = TRACK_IDS.indexOf(trackId) >= 0 ? trackId : 'lead', tr = g.tracks[id], key = String(note), v = tr.held[key];
+        var tr = g.tracks[trackId];
+        if (!tr) return;
+        var key = String(note), v = tr.held[key];
         if (!v) return;
         delete tr.held[key];
+        if (devTrack(tr.track).device === 'vox') return;      // Phrase läuft zu Ende
         var now = ctx.currentTime;
-        if (id === 'vox') return;            // Phrase läuft zu Ende
         v.release(now);
         var ll = g.lastLead[tr.key];
         if (ll && Math.abs(ll.f - mtof(num(note, 60))) < 0.01) ll.end = now;
@@ -1738,7 +2202,7 @@ window.IG = window.IG || {};
     };
     eng.allNotesOff = function () {
       var now = ctx.currentTime;
-      allTracks().forEach(function (tr) {
+      channels().forEach(function (tr) {
         Object.keys(tr.held).forEach(function (k) { try { tr.held[k].release(now, 0.05); } catch (e) { /* */ } });
         tr.held = {};
         if (tr.pm) { try { tr.pm.allOff(now); } catch (e) { /* */ } }
@@ -1746,34 +2210,31 @@ window.IG = window.IG || {};
     };
     eng.setExpression = function (trackId, expr) {
       if (!expr || typeof expr !== 'object') return;
-      var id = TRACK_IDS.indexOf(trackId) >= 0 ? trackId : 'lead', cur = g.expr[id] || {};
+      var cur = g.expr[trackId] || {};
       ['pressure', 'vibrato', 'bright', 'position'].forEach(function (k) { if (typeof expr[k] === 'number' && isFinite(expr[k])) cur[k] = clamp(expr[k], 0, 1); });
-      g.expr[id] = cur;
-      [g.tracks[id], g.ptracks[id]].forEach(function (tr) {
+      g.expr[trackId] = cur;
+      [g.tracks[trackId], g.ptracks[trackId]].forEach(function (tr) {
         if (tr && tr.pm && tr.pm.setExpression) { try { tr.pm.setExpression(cur, ctx.currentTime); } catch (e) { /* */ } }
       });
     };
-
     eng.preview = function (trackId, noteOrRow, vel) {
-      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
-      var song = eng.song || {}, id = TRACK_IDS.indexOf(trackId) >= 0 ? trackId : 'lead';
-      var tr = g.ptracks[id];
-      if (!tr) tr = g.ptracks[id] = makeTrack(g, id, id + '_pv');
-      var trk = devTrack(g, song, id), t0 = findTrack(song, id), lvl = t0 ? clamp(num(t0.volume, 0.7), 0.05, 1) : 0.7;
-      tr.level = lvl;
-      setP(g, 'pv_' + id, tr.vol.gain, lvl, false); setP(g, 'ps_' + id, tr.sendVol.gain, lvl, false);
-      if (!eng.isPlaying && song.tracks) mixGraph(g, song, false);
-      else trackFx(g, tr, trk, lvl, false);
-      var t = ctx.currentTime + 0.03, sd = stepDur(song);
-      vel = clamp(num(vel, 0.9), 0, 1) || 0.9;
       try {
-        if (id === 'drums') {
+        var main = chanFor(trackId);
+        if (!main) return;
+        var track = main.track, pt = g.ptracks[trackId];
+        if (!pt) { pt = g.ptracks[trackId] = makeTrack(g, track, 'pv:' + trackId, true); setDest(g, pt, g.gDry, true); }
+        pt.track = track;
+        pt.level = clamp(num(track.volume, 0.8), 0.05, 1);
+        chanMix(g, pt, track, true, false, null, null, true, true);
+        var trk = devTrack(track), t = ctx.currentTime + 0.03, sd = stepSec();
+        vel = clamp(num(vel, 0.9), 0, 1) || 0.9;
+        if (pt.drumKind) {
           var row = rowOf(noteOrRow);
-          if (tr.pm && tr.pmModel === 'kit') tr.pm.noteOn(t, 'd' + (++g.nid), DRUM_ROWS.indexOf(row), vel, undefined, 0.6);
-          else playDrum(g, tr, trk, row, vel, t, null);
+          if (pt.pm && pt.pmModel === 'kit') pt.pm.noteOn(t, 'd' + (++g.nid), DRUM_ROWS.indexOf(row), vel, undefined, 0.6);
+          else playDrum(g, pt, trk, row, vel, t, null);
         } else {
-          var len = id === 'vox' ? 8 : (id === 'pad' ? Math.max(4, Math.round(0.8 / sd)) : 2);
-          playEvent(g, tr, trk, id, noteOrRow, vel, t, len * sd, len, false, undefined);
+          var len = trk.device === 'vox' ? 8 : (pt.role === 'pad' ? Math.max(4, Math.round(0.8 / sd)) : 2);
+          playEvent(g, pt, trk, pt.role, noteOrRow, vel, t, len * sd, len, false, undefined);
         }
       } catch (e) { console.error(e); }
     };
@@ -1781,56 +2242,49 @@ window.IG = window.IG || {};
     return eng;
   }
 
-  // ---------- Offline-Render ----------
+  // ---------- Offline-Render (identische Fensterverarbeitung, deterministisch) ----------
   function renderOffline(song, onProgress) {
     return new Promise(function (resolve, reject) {
       var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
       if (!OAC) { reject(new Error('OfflineAudioContext nicht verfügbar')); return; }
-      var sr = 44100, total = songDuration(song) + 2, frames = Math.max(1, Math.ceil(total * sr));
+      var s = toV2(song);
+      if (!s || !IG.Song) { reject(new Error('Song nicht lesbar (IG.Song fehlt oder Daten unbrauchbar)')); return; }
+      var sr = 44100, total = songDuration(s) + 2, frames = Math.max(1, Math.ceil(total * sr));
       var octx;
       try { octx = new OAC(2, frames, sr); } catch (e) { reject(e); return; }
       var g = buildGraph(octx);
-      g.rand = seeded((song && song.seed != null ? song.seed : 'x') + '|' + (song && song.bpm));
+      g.rand = seeded((s.seed != null ? s.seed : 'x') + '|' + (s.title || ''));
       g.bedOn = true;
       var prog = function (p) { if (onProgress) { try { onProgress(clamp(p, 0, 1)); } catch (e) { /* */ } } };
 
       function go() {
-        try { mixGraph(g, song, true); } catch (e) { reject(e); return; }
-        var ev = [], arr = Array.isArray(song.arrangement) ? song.arrangement : [];
-        var steps = stepCount(song), sd = stepDur(song), sw = clamp(num(song.swing, 0), 0, 0.5) * sd, base = 0.01;
-        for (var s = 0; s < arr.length; s++) {
-          var a = arr[s] || {}, act = Array.isArray(a.active) ? a.active : null;
-          for (var k = 0; k < steps; k++) {
-            ev.push({ t: base + (k % 2 === 1 ? sw : 0), pid: a.pattern, step: k, active: act });
-            base += sd;
-          }
-        }
-        var idx = 0;
-        var scheduleUntil = function (tEnd) {
-          while (idx < ev.length && ev[idx].t < tEnd) {
-            var e = ev[idx++];
-            scheduleStep(g, song, e.pid, e.step, e.t, sd, e.active);
+        var S = { mode: 'song', cur: 0, curTime: 0.01, loop: null, slots: {}, pending: [], hist: [], tick: 0, bpm: 120, scene: null };
+        try { mixGraph(g, s, true, 0, 0, true); } catch (e) { reject(e); return; }
+        var runUntil = function (tStop) {
+          while (!S.ended && S.curTime < tStop - 1e-6) {
+            S.tick++;
+            processWindow(g, s, S, Math.min(S.curTime + OFF_WIN, tStop), S.tick % 3 === 1);
           }
         };
         var CH = 2, M = 0.15;
         var useSuspend = typeof octx.suspend === 'function' && total > CH * 1.5;
         prog(0);
-        if (useSuspend) {
-          scheduleUntil(CH + M);
-          var hook = function (k) {
-            var at = k * CH;
-            if (at >= total - 0.1) { scheduleUntil(Infinity); return; }
-            octx.suspend(at).then(function () {
-              scheduleUntil((k + 1) * CH + M);
-              prog(at / total);
-              hook(k + 1);
-              octx.resume();
-            }, function () { scheduleUntil(Infinity); });
-          };
-          try { hook(1); } catch (e) { scheduleUntil(Infinity); }
-        } else {
-          scheduleUntil(Infinity);
-        }
+        try {
+          if (useSuspend) {
+            runUntil(CH + M);
+            var hook = function (k) {
+              var at = k * CH;
+              if (at >= total - 0.1) { runUntil(Infinity); return; }
+              octx.suspend(at).then(function () {
+                try { runUntil((k + 1) * CH + M); } catch (e) { console.error(e); }
+                prog(at / total);
+                hook(k + 1);
+                octx.resume();
+              }, function () { runUntil(Infinity); });
+            };
+            hook(1);
+          } else runUntil(Infinity);
+        } catch (e) { reject(e); return; }
         var done = function (buf) { prog(1); resolve(buf); };
         try {
           var p = octx.startRendering();
@@ -1855,6 +2309,7 @@ window.IG = window.IG || {};
     INSTRUMENTS: INSTRUMENTS,
     DRUM_ROWS: DRUM_ROWS,
     MAX_VOICES: MAX_VOICES,
+    MASTER_TARGETS: Object.keys(MASTER_DEF),
     create: create,
     renderOffline: renderOffline,
     songDuration: songDuration

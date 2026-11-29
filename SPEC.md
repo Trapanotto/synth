@@ -308,3 +308,53 @@ Velocity-Balken, Mehrfachauswahl, Spielweise), Mixer-Konsole (Fader, Pan, Pegel,
   Tooltips, Doppelklick öffnet Clip im Piano-Roll, Spur-Kopf mit M/S/Aufnahme/Automation-Schalter, Pegelanzeigen mit Peak-Hold.
 - Zustände sichtbar: Hover, Fokus, Auswahl, aktiv, deaktiviert; weiche, kurze Übergänge; nichts springt im Layout. Autosave in localStorage + Projekt als Datei speichern/laden.
 - Mobil: eigene kompakte Anordnung (Ansichten als Tabs, Transport unten), Touch-Gesten; kein bloßes Verkleinern der Desktop-Ansicht.
+
+## Stufe 4 – verbindliche Details (Umsetzung gestartet)
+
+### IG.Song – vollständige API (alle Funktionen mutieren `song` direkt, sofern nicht anders angegeben; Zeiten in Schritten)
+```js
+IG.Song.STEPS_PER_BAR = 16
+IG.Song.uid(prefix) -> "t7"/"c12"/"p3"…            // eindeutig innerhalb der Sitzung; normalize() stellt Eindeutigkeit im Song sicher
+IG.Song.create({ title?, bpm?, root?, scale?, lengthBars? }) -> song v2 (ohne Spuren)
+IG.Song.migrate(any) -> song v2                    // v1 (patterns/arrangement, 6 Spuren, active) -> Clips; v2 wird nur normalisiert. Wirft Error bei Unbrauchbarem
+IG.Song.normalize(song) -> song                    // füllt Defaults (ids, Arrays, sends, pan, color, out, automation, scenes, groups, master.automation), sortiert Clips/Noten/Punkte
+IG.Song.validate(song) -> string[]                 // leer = gültig (Überlappungen, fehlende Pool-Einträge, Bereiche, doppelte ids …)
+IG.Song.clone(song) -> tiefe Kopie
+// Zeit
+IG.Song.lengthSteps(song); IG.Song.duration(song) -> Sekunden
+IG.Song.bpmAt(song, t); IG.Song.stepToSec(song, t); IG.Song.secToStep(song, s)      // exakt inkl. Rampen (Integral), monoton
+IG.Song.keyAt(song, t) -> { root, scale }; IG.Song.markerAt(song, t) -> marker|null
+// Abfragen
+IG.Song.track(song, id); IG.Song.findClip(song, clipId) -> { track, clip, index } | null; IG.Song.clipAt(track, t) -> clip|null
+IG.Song.eventsBetween(song, track, t0, t1) -> [{ t, len, note, vel, art?, clip, pool }]   // halboffen [t0,t1), absolute t, aufsteigend; Loop/Offset aufgelöst; len am Clip-Ende gekappt
+IG.Song.poolEventsBetween(song, poolId, p0, p1) -> […]                                     // dasselbe innerhalb eines Pool-Eintrags (für Clip-/Szenen-Loop), t relativ, Loop über len
+// Automation (Lane = { target, points:[{t,v,curve}] }, owner = track | group | song.master)
+IG.Song.lane(owner, target, create?) -> lane|null; IG.Song.autoValue(lane, t) -> v|undefined   // vor dem ersten Punkt: dessen Wert; nach dem letzten: dessen Wert
+IG.Song.setPoint(lane, t, v, curve?) -> point; IG.Song.removePoint(lane, point); IG.Song.removeLane(owner, target)
+// Master-Lane-Targets: "volume" sowie jedes Master-Feld ("drive","reverb","delay","grit","tape","width","pump","humanize")
+// Bearbeiten
+IG.Song.addTrack(song, { name, role, kind, device?, preset?, params?, fx?, color?, index? }) -> track
+IG.Song.removeTrack(song, id); IG.Song.moveTrack(song, id, index); IG.Song.duplicateTrack(song, id) -> track
+IG.Song.addGroup(song, { name }) -> group; IG.Song.removeGroup(song, id)            // Spuren mit out=id fallen auf "master" zurück
+IG.Song.addPool(song, { len, kind, notes? }) -> poolId; IG.Song.gcPool(song)        // entfernt unbenutzte Einträge (weder Clip noch Szene)
+IG.Song.addClip(song, trackId, { pool?, start, len, offset?, name? }) -> clip       // ohne pool: neuer leerer Pool-Eintrag mit len; verdrängt/kappt überlappende Clips der Spur
+IG.Song.moveClip(song, clipId, { start?, trackId? }) -> clip                        // nur auf Spur gleicher kind; verdrängt Überlappungen
+IG.Song.resizeClip(song, clipId, { start?, len? }) -> clip                          // linke Kante: offset mitführen
+IG.Song.splitClip(song, clipId, t) -> [a, b]; IG.Song.duplicateClip(song, clipId, { start?, trackId?, linked?:true }) -> clip
+IG.Song.unlinkClip(song, clipId) -> poolId; IG.Song.removeClip(song, clipId)
+IG.Song.setLength(song, bars)                                                         // kappt Clips/Punkte dahinter
+// Szenen
+IG.Song.addScene(song, { name, bars, slots? }) -> scene; IG.Song.removeScene(song, id)
+IG.Song.sceneFromRange(song, t0, t1, name) -> scene       // nimmt je Spur den Clip-Inhalt des Bereichs (ggf. neuer Pool-Eintrag aus dem Ausschnitt)
+IG.Song.sceneToArrangement(song, sceneId, t, bars?)       // schreibt die Szene als Clips auf die Zeitleiste
+```
+### Rollen statt fester Spur-ids
+`track.role` ersetzt die alten festen ids: Humanize-Profil, Standard-Sends, Sidechain (role drums/perc mit Kick = Note 0 löst Pumpen aus; geduckt werden bass/riff/pad)
+und erlaubte Geräte (`IG.Devices.TYPES[x].tracks` wird als Rollenliste gelesen; `kind:"drums"` ⇒ Gerät `drum`; role `vox` ⇒ `vox`; role `fx`/`perc` wie Melodie- bzw. Drum-Spur).
+Neue Songs setzen `device`+`preset` direkt (kein `instrument` mehr nötig). Engine-Methoden mit `trackId` (noteOn, preview, setExpression …) akzeptieren beliebige Spur-ids.
+### Engine v2 – Ergänzungen
+`eng.setSong(song)` akzeptiert v1 oder v2 (ruft `IG.Song.migrate`); `IG.Engine.renderOffline(song)`/`songDuration(song)` ebenso. `eng.metronome = true|false`. `eng.onPos` ca. 30×/s.
+`eng.onStep` entfällt. Swing wirkt auf ungerade 16tel-Rasterpositionen (Events mit gebrochenem t unverändert).
+### Dateien Stufe 4
+`js/song.js` (IG.Song) · `js/engine.js`, `js/devices.js`, `js/fx.js` (Engine-Agent) · `js/generator.js` · Oberfläche: `index.html`, `css/*.css`, `js/ui*.js` bzw. `js/ui/*.js` (UI-Agent, darf frei aufteilen).
+Ladereihenfolge: util, song, wav, visualizer, fx, pm, devices, engine, generator, danach UI-Dateien.

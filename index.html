@@ -2,176 +2,134 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IRONGRID – Song-Generator</title>
-<link rel="stylesheet" href="css/style.css">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16181c">
+<title>IRONGRID</title>
+<link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<div class="app">
+<div id="app" class="app">
 
-  <header class="topbar panel">
-    <div class="brand"><span class="brand-mark">▣</span> IRONGRID <small>PROZEDURALE KOMMANDO-KONSOLE // MK-II</small></div>
-    <span id="pmHint" class="pm-hint" hidden title="Die physikalische Simulation (AudioWorklet) läuft nur über https:// oder localhost. Hier wird ein vereinfachter Klang verwendet.">AKUSTIK: VEREINFACHT</span>
-    <div id="status" class="status">SYSTEM BEREIT</div>
+  <!-- Kopfleiste -->
+  <header class="topbar" role="banner">
+    <div class="brand" title="IRONGRID"><span class="brand-mark"></span><span class="brand-name">IRONGRID</span></div>
+
+    <div class="tb-group file" role="toolbar" aria-label="Projekt">
+      <button class="ib" id="btnNew" data-ico="spark" title="Neuer Song (Generator) – Strg+N" aria-label="Neuer Song"></button>
+      <button class="ib" id="btnOpen" data-ico="open" title="Projekt laden (JSON) – Strg+O" aria-label="Projekt laden"></button>
+      <button class="ib" id="btnSave" data-ico="save" title="Projekt speichern (JSON) – Strg+S" aria-label="Projekt speichern"></button>
+      <button class="ib" id="btnExport" data-ico="export" title="WAV exportieren" aria-label="WAV exportieren"></button>
+      <button class="ib" id="btnShare" data-ico="share" title="Link teilen (Seed + Parameter)" aria-label="Link teilen"></button>
+      <span class="tb-sep"></span>
+      <button class="ib" id="btnUndo" data-ico="undo" title="Rückgängig (Strg+Z)" aria-label="Rückgängig" disabled></button>
+      <button class="ib" id="btnRedo" data-ico="redo" title="Wiederholen (Strg+Y)" aria-label="Wiederholen" disabled></button>
+      <button class="ib" id="btnHelp" data-ico="help" title="Tastenkürzel (?)" aria-label="Tastenkürzel"></button>
+    </div>
+
+    <div class="tb-group transport" role="toolbar" aria-label="Transport">
+      <button class="ib" id="btnHome" data-ico="home" title="Zum Anfang (Pos1)" aria-label="Zum Anfang"></button>
+      <button class="ib play" id="btnPlay" data-ico="play" title="Abspielen / Pause (Leertaste)" aria-label="Abspielen"></button>
+      <button class="ib" id="btnStop" data-ico="stop" title="Stopp (zweimal: zum Anfang)" aria-label="Stopp"></button>
+      <button class="ib tgl" id="btnLoop" data-ico="loop" title="Loop-Bereich an/aus (L)" aria-label="Loop" aria-pressed="false"></button>
+      <button class="ib tgl rec" id="btnRec" data-ico="rec" title="Live-Aufnahme in die gewählte Spur (R)" aria-label="Aufnahme" aria-pressed="false"></button>
+      <button class="ib tgl" id="btnMetro" data-ico="metro" title="Metronom (K)" aria-label="Metronom" aria-pressed="false"></button>
+    </div>
+
+    <div class="lcd" title="Position: Takt.Schlag.16tel und Zeit">
+      <div id="posBar" class="mono lcd-main">1.1.1</div>
+      <div id="posTime" class="mono lcd-sub">0:00.0</div>
+    </div>
+    <div class="lcd small">
+      <span class="lcd-lbl">Tempo</span>
+      <button id="tempoBtn" class="mono lcd-val" title="Tempo an der Cursorposition ändern">120.0</button>
+    </div>
+    <div class="lcd small">
+      <span class="lcd-lbl">Tonart</span>
+      <button id="keyBtn" class="lcd-val" title="Tonart an der Cursorposition ändern">–</button>
+    </div>
+    <div class="mmeter" id="masterMeter" title="Master-Pegel"><div class="mm-bar"><i></i><b></b></div><div class="mm-bar"><i></i><b></b></div></div>
+
+    <div class="seg view-seg" role="tablist" aria-label="Ansicht">
+      <button role="tab" data-view="arrange" data-ico="arrange" title="Arrangement (Tab)">Arrangement</button>
+      <button role="tab" data-view="scenes" data-ico="scenes" title="Szenen (Tab)">Szenen</button>
+    </div>
+    <div class="song-title" id="songTitle" title="Songtitel">–</div>
   </header>
 
-  <!-- Generator -->
-  <section class="panel genbar">
-    <h2>GENERATOR</h2>
-    <div class="row-wrap">
-      <label class="fld">Stil
-        <select id="selStyle"></select>
-      </label>
-      <label class="fld">Seed
-        <span class="inline">
-          <input id="inSeed" type="text" maxlength="24" spellcheck="false" autocomplete="off">
-          <button id="btnDice" class="btn sm" title="Zufälliger Seed">⚄</button>
-        </span>
-      </label>
-      <label class="fld">Tempo <output id="outTempo">AUTO</output>
-        <span class="inline">
-          <input id="rngTempo" type="range" min="60" max="180" value="120">
-          <label class="chk"><input id="chkAuto" type="checkbox" checked> Auto</label>
-        </span>
-      </label>
-      <label class="fld">Intensität <output id="outInt">60</output>
-        <input id="rngInt" type="range" min="0" max="100" value="60">
-      </label>
-      <label class="fld">Düsternis <output id="outDark">60</output>
-        <input id="rngDark" type="range" min="0" max="100" value="60">
-      </label>
-      <label class="fld">Akustik <output id="outAc">35</output>
-        <input id="rngAc" type="range" min="0" max="100" value="35">
-      </label>
-      <button id="btnGen" class="btn big">GENERIEREN</button>
-    </div>
-    <div class="info">
-      <div><span class="k">TITEL</span><span id="infoTitle" class="v title">—</span></div>
-      <div><span class="k">STIL</span><span id="infoStyle" class="v">—</span></div>
-      <div><span class="k">TONART</span><span id="infoKey" class="v">—</span></div>
-      <div><span class="k">BPM</span><span id="infoBpm" class="v">—</span></div>
-      <div><span class="k">LÄNGE</span><span id="infoLen" class="v">—</span></div>
-    </div>
-  </section>
-
-  <!-- Transport + Visualizer + Export -->
-  <section class="panel transport">
-    <div class="tp-left">
-      <h2>TRANSPORT</h2>
-      <div class="row-wrap tp-btns">
-        <button id="btnPlaySong" class="btn">▶ SONG</button>
-        <button id="btnPlayLoop" class="btn">⟳ PATTERN-LOOP</button>
-        <button id="btnStop" class="btn">■ STOP</button>
-      </div>
-      <div class="pos"><span class="k">POSITION</span> <span id="posDisplay">— gestoppt —</span></div>
-      <div class="hint">Leertaste = Play/Stop</div>
-    </div>
-    <div class="tp-vis"><canvas id="vis"></canvas></div>
-    <div class="tp-right">
-      <h2>EXPORT</h2>
-      <button id="btnWav" class="btn">WAV EXPORTIEREN</button>
-      <div class="prog"><div id="wavProg" class="prog-bar"></div></div>
-      <div class="row-wrap">
-        <button id="btnSaveJson" class="btn sm">Song als JSON speichern</button>
-        <button id="btnLoadJson" class="btn sm">JSON laden</button>
-        <button id="btnLink" class="btn sm">Link kopieren</button>
-      </div>
-      <input id="fileJson" type="file" accept=".json,application/json" hidden>
-    </div>
-  </section>
-
-  <!-- Arrangement -->
-  <section class="panel">
-    <h2>ARRANGEMENT</h2>
-    <div id="timeline" class="timeline"></div>
-    <div id="secDetail" class="secdetail"></div>
-  </section>
-
-  <!-- Pattern-Editor -->
-  <section class="panel editor">
-    <h2>PATTERN-EDITOR</h2>
-    <div class="ed-head">
-      <div id="patTabs" class="tabs"></div>
-      <button id="btnDupPat" class="btn sm">Pattern duplizieren</button>
-    </div>
-    <div class="ed-head">
-      <div id="trackTabs" class="tabs">
-        <button class="tab" data-t="drums">DRUMS</button>
-        <button class="tab" data-t="bass">BASS</button>
-        <button class="tab" data-t="riff">RIFF</button>
-        <button class="tab" data-t="lead">LEAD</button>
-        <button class="tab" data-t="pad">PAD</button>
-        <button class="tab" data-t="vox">VOX</button>
-      </div>
-      <span id="gridInfo" class="hint"></span>
-      <label id="lenWrap" class="hint">Länge
-        <select id="selLen"><option value="1">1/16</option><option value="2">1/8</option><option value="4">1/4</option><option value="8">1/2</option><option value="16">1 Takt</option><option value="32">2 Takte</option></select>
-      </label>
-      <label id="artWrap" class="hint">Spielweise
-        <select id="selArt"></select>
-      </label>
-      <button id="btnReroll" class="btn sm">Neu würfeln</button>
-      <button id="btnClear" class="btn sm warn">Leeren</button>
-    </div>
-    <div class="grid-scroll"><div id="grid" class="grid"></div></div>
-  </section>
-
-  <!-- Mixer -->
-  <section class="panel">
-    <h2>MIXER</h2>
-    <div id="mixer" class="mixer"></div>
-  </section>
-
-  <footer class="foot">IRONGRID // alle Klänge rein synthetisch erzeugt</footer>
-</div>
-
-<!-- Geräte-Panel (Desktop: Modal, mobil: Vollbild-Sheet) -->
-<div id="devPanel" class="devpanel" hidden role="dialog" aria-modal="true" aria-labelledby="devTitle">
-  <div id="devSheet" class="dev-sheet">
-    <div class="dev-head">
-      <div class="plate"><span class="screw"></span><div><div id="devTitle" class="dev-title">GERÄT</div><div id="devSub" class="dev-sub"></div></div><span class="screw"></span></div>
-      <button id="devClose" class="btn sm" aria-label="Schließen (Esc)">✕ SCHLIESSEN</button>
-    </div>
-    <div id="devTabs" class="tabs dev-tabs">
-      <button class="tab" data-tab="dev">GERÄT</button>
-      <button class="tab" data-tab="fx">EFFEKT-RACK</button>
-    </div>
-    <div id="devPresetBar" class="presetbar"></div>
-    <div id="devBody" class="devbody"></div>
-    <input id="filePresets" type="file" accept=".json,application/json" hidden>
-  </div>
-</div>
-
-<!-- Live-Spiel-Leiste -->
-<div id="liveBar" class="livebar">
-  <div class="live-head">
-    <button id="liveToggle" class="live-toggle" aria-expanded="false" aria-controls="liveInner">▲ LIVE-SPIEL</button>
-    <span class="live-target">ZIEL <b id="liveTarget">—</b></span>
-  </div>
-  <div id="liveInner" class="live-inner" hidden>
-    <div class="live-ctrls">
-      <span id="octWrap" class="inline"><button id="octDown" class="btn sm" aria-label="Oktave tiefer">OKT −</button><span id="octLbl" class="oct-lbl">—</span><button id="octUp" class="btn sm" aria-label="Oktave höher">OKT +</button></span>
-      <label id="lockWrap" class="chk"><input id="chkLock" type="checkbox"> Skala einrasten</label>
-      <button id="btnRec" class="btn sm rec" aria-pressed="false">● REC</button>
-      <button id="btnUndoRec" class="btn sm" disabled>Rückgängig</button>
-      <button id="btnMidi" class="btn sm">MIDI verbinden</button>
-      <span id="midiStat" class="hint">MIDI: aus</span>
-    </div>
-    <div class="live-play">
-      <div id="liveKeys" class="livekeys"></div>
-      <div class="expr">
-        <div id="xyPad" class="xy" role="slider" aria-label="Ausdruck: X = Position, Y = Druck"><span class="ax y">DRUCK</span><span class="ax x">POSITION</span><span id="xyDot" class="dot"></span></div>
-        <div class="ex-sl">
-          <label>VIBRATO<input id="rngVib" type="range" min="0" max="100" value="0"></label>
-          <label>HELLIGKEIT<input id="rngBright" type="range" min="0" max="100" value="50"></label>
+  <!-- Arbeitsbereich -->
+  <main class="work" id="work">
+    <section class="main-area" id="mainArea">
+      <div class="arr" id="arrangeView">
+        <div class="arr-left">
+          <div class="arr-corner">
+            <button class="btn sm" id="btnAddTrack" data-ico="plus" title="Spur hinzufügen">Spur</button>
+            <select id="selSnap" class="sm" title="Raster (Snap)" aria-label="Raster"></select>
+          </div>
+          <div class="heads" id="heads"><div class="heads-in" id="headsIn"></div></div>
+        </div>
+        <div class="arr-right" id="arrRight">
+          <canvas id="cvRuler" class="cv-ruler" aria-label="Zeitlineal"></canvas>
+          <canvas id="cvArr" class="cv-arr" tabindex="0" aria-label="Arrangement"></canvas>
+          <canvas id="cvArrOv" class="cv-ov" aria-hidden="true"></canvas>
+          <div class="hscroll" id="hScroll"><div id="hScrollIn"></div></div>
         </div>
       </div>
-    </div>
-    <div class="hint live-help">Tastatur: untere Reihe Y/Z X C V B N M (weiß), S D G H J (schwarz) · obere Reihe Q W E R T … = eine Oktave höher · Pads: Y/Z X C V B N bzw. 1–6</div>
-  </div>
+      <div class="scenes" id="scenesView" hidden></div>
+    </section>
+
+    <div class="dock-resizer" id="dockResizer" role="separator" aria-orientation="horizontal" title="Höhe ziehen"></div>
+
+    <section class="dock" id="dock">
+      <div class="dock-tabs" role="tablist" aria-label="Editoren">
+        <button role="tab" data-dock="piano" data-ico="piano">Piano-Roll</button>
+        <button role="tab" data-dock="mixer" data-ico="mixer">Mixer</button>
+        <button role="tab" data-dock="device" data-ico="device">Gerät &amp; Rack</button>
+        <button role="tab" data-dock="auto" data-ico="auto">Automation</button>
+        <button role="tab" data-dock="live" data-ico="live">Live</button>
+        <span class="dock-sp"></span>
+        <span class="dock-ctx" id="dockCtx"></span>
+        <button class="ib" id="btnDock" data-ico="chevron" title="Bereich ein-/ausklappen" aria-label="Bereich einklappen"></button>
+      </div>
+      <div class="dock-body">
+        <div class="pane" id="panePiano" data-pane="piano"></div>
+        <div class="pane" id="paneMixer" data-pane="mixer" hidden></div>
+        <div class="pane" id="paneDevice" data-pane="device" hidden></div>
+        <div class="pane" id="paneAuto" data-pane="auto" hidden></div>
+        <div class="pane" id="paneLive" data-pane="live" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Statuszeile -->
+  <footer class="statusbar">
+    <span id="status" class="st-msg" role="status" aria-live="polite"></span>
+    <span class="st-prog" id="progWrap" hidden><span id="progBar"></span></span>
+    <span id="pmHint" class="st-hint" hidden title="Die physikalische Simulation (AudioWorklet) läuft nur über https:// oder localhost. Hier wird ein vereinfachter Klang verwendet.">Akustik: vereinfacht</span>
+    <span class="st-sp"></span>
+    <span class="st-zoom">
+      <button class="ib sm" id="btnZoomOut" data-ico="zout" title="Verkleinern (Strg+Mausrad)" aria-label="Verkleinern"></button>
+      <button class="ib sm" id="btnZoomIn" data-ico="zin" title="Vergrößern (Strg+Mausrad)" aria-label="Vergrößern"></button>
+    </span>
+  </footer>
+
+  <!-- Mobil: Ansichten als Tabs -->
+  <nav class="mobnav" id="mobNav" aria-label="Ansichten">
+    <button data-m="arrange" data-ico="arrange">Spuren</button>
+    <button data-m="scenes" data-ico="scenes">Szenen</button>
+    <button data-m="piano" data-ico="piano">Editor</button>
+    <button data-m="mixer" data-ico="mixer">Mixer</button>
+    <button data-m="device" data-ico="device">Gerät</button>
+    <button data-m="live" data-ico="live">Live</button>
+  </nav>
 </div>
 
+<div id="ctxMenu" class="ctxmenu" role="menu" hidden></div>
+<div id="modalRoot"></div>
+<input type="file" id="fileProject" accept=".json,application/json" hidden>
+<input type="file" id="filePresets" accept=".json,application/json" hidden>
+
 <script src="js/util.js"></script>
+<script src="js/song.js"></script>
 <script src="js/wav.js"></script>
 <script src="js/visualizer.js"></script>
 <script src="js/fx.js"></script>
@@ -179,7 +137,13 @@
 <script src="js/devices.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/generator.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/ui-devices.js"></script>
+<script src="js/ui/core.js"></script>
+<script src="js/ui/arrange.js"></script>
+<script src="js/ui/piano.js"></script>
+<script src="js/ui/scenes.js"></script>
+<script src="js/ui/mixer.js"></script>
+<script src="js/ui/device.js"></script>
+<script src="js/ui/live.js"></script>
+<script src="js/ui/shell.js"></script>
 </body>
 </html>
